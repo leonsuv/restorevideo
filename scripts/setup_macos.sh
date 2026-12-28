@@ -28,7 +28,27 @@ if [[ ! -x "$ROOT/bin/sd-cli" ]]; then
   rm -rf "$ROOT/.build_tmp"
 fi
 
-echo "==> [4/4] Baue RestoreVideo.app (dist/RestoreVideo.app) …"
+echo "==> [4/5] Lade RealESRGAN 4× & RIFE v4.6 (macOS Metal/MoltenVK) nach ./bin …"
+if [[ ! -x "$ROOT/bin/realesrgan/realesrgan-ncnn-vulkan" ]]; then
+  mkdir -p "$ROOT/bin/realesrgan"
+  curl -LsSf -o "$ROOT/.build_tmp_esr.zip" "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-macos.zip"
+  unzip -qo "$ROOT/.build_tmp_esr.zip" -d "$ROOT/bin/realesrgan"
+  chmod +x "$ROOT/bin/realesrgan/realesrgan-ncnn-vulkan"
+  rm -f "$ROOT/.build_tmp_esr.zip"
+fi
+if [[ ! -x "$ROOT/bin/rife/rife-ncnn-vulkan" ]]; then
+  mkdir -p "$ROOT/bin/rife"
+  curl -LsSf -o "$ROOT/.build_tmp_rife.zip" "https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-macos.zip"
+  rm -rf "$ROOT/.build_tmp_rife_ext"
+  unzip -qo "$ROOT/.build_tmp_rife.zip" -d "$ROOT/.build_tmp_rife_ext"
+  RIFE_SUB="$(find "$ROOT/.build_tmp_rife_ext" -maxdepth 1 -mindepth 1 -type d | head -n 1)"
+  cp "$RIFE_SUB/rife-ncnn-vulkan" "$ROOT/bin/rife/"
+  cp -R "$RIFE_SUB/rife-v4.6" "$ROOT/bin/rife/"
+  chmod +x "$ROOT/bin/rife/rife-ncnn-vulkan"
+  rm -rf "$ROOT/.build_tmp_rife.zip" "$ROOT/.build_tmp_rife_ext"
+fi
+
+echo "==> [5/5] Baue RestoreVideo.app (dist/RestoreVideo.app) …"
 if command -v cargo >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
   bash "$ROOT/scripts/build_macos.sh"
   echo "✓ Fertig! Starten mit: open dist/RestoreVideo.app"

@@ -38,18 +38,23 @@ def test_server_system_models_and_video_upload_flow(tmp_path: Path) -> None:
     sys_data = r_sys.json()
     assert sys_data["ram_total_gb"] >= 4.0
     assert sys_data["ffmpeg_ready"] is True
+    assert "realesrgan_ready" in sys_data
+    assert "rife_ready" in sys_data
     assert "gpu_backend" in sys_data
     assert "timing_profile" in sys_data
     tp = sys_data["timing_profile"]
     assert tp["stage3_flux3"] > tp["stage3_fibo2"] > 0
 
-    # Cross-hardware estimator scaling check
+    # Cross-hardware estimator scaling check (including 4K SR, 60fps Frame Gen, Stabilization & ROI Preview)
     p_cuda = estimate_hardware_baseline("CUDA", "NVIDIA GeForce RTX 3060 Ti")
     p_m4 = estimate_hardware_baseline("Metal", "Apple M4")
     t_fibo = estimate_run_seconds(p_cuda, {"backend": "fibo2", "keyframe_interval": 24}, frame_count=48, fps=24.0, has_cached_scene_spec=True)
     t_flux = estimate_run_seconds(p_cuda, {"backend": "flux3", "use_pup": True, "keyframe_interval": 24}, frame_count=48, fps=24.0, has_cached_scene_spec=True)
+    t_4k60 = estimate_run_seconds(p_cuda, {"backend": "flux3", "upscale": "2160p", "target_fps": 60, "stabilization": "high", "keyframe_interval": 24}, frame_count=72, fps=24.0, has_cached_scene_spec=True)
+    t_roi = estimate_run_seconds(p_cuda, {"backend": "flux3", "upscale": "2160p", "target_fps": 60, "stabilization": "high", "roi": {"x": 0.3, "y": 0.3, "w": 0.4, "h": 0.4}, "trim_start": 0.5, "trim_end": 2.0, "keyframe_interval": 24}, frame_count=72, fps=24.0, has_cached_scene_spec=True)
     t_m4 = estimate_run_seconds(p_m4, {"backend": "flux3", "use_pup": True, "keyframe_interval": 24}, frame_count=48, fps=24.0, has_cached_scene_spec=False)
     assert t_fibo < t_flux < t_m4
+    assert t_roi < t_4k60 * 0.40
 
     r_mod = client.get("/api/models")
     assert r_mod.status_code == 200

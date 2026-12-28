@@ -52,6 +52,8 @@ class ModelSpec:
     pack: str = "quality"  # "core", "quality", "fast", "optional"
     backends: tuple[str, ...] = ("flux3",)
     shared_candidates: tuple[Path, ...] = ()
+    install_kind: str = "hf"  # "hf" | "realesrgan_zip" | "rife_zip"
+    direct_url: str = ""
 
 
 MODEL_SPECS: dict[str, ModelSpec] = {
@@ -102,19 +104,46 @@ MODEL_SPECS: dict[str, ModelSpec] = {
             LOCALSR_MODELS_DIR / "flux-3-image-klein" / "flux2-vae.safetensors",
         ),
     ),
-    "realesrgan_x2": ModelSpec(
-        key="realesrgan_x2",
-        filename="RealESRGAN_x2plus.pth",
-        repo_id="ishaansutaria35/RealESRGAN_x2plus",
-        hf_filename="RealESRGAN_x2plus.pth",
-        approx_gb=0.067,
-        display_name="RealESRGAN 2× Sharpness Upscaler",
-        description="Deterministic 2× super-resolution strictly on the luminance channel (preserving 25% film grain).",
+    "realesrgan_x4": ModelSpec(
+        key="realesrgan_x4",
+        filename=f"realesrgan-ncnn-vulkan{EXE_SUFFIX}",
+        repo_id="xinntao/Real-ESRGAN",
+        hf_filename="realesrgan-x4plus",
+        approx_gb=0.052 if IS_MACOS else 0.046,
+        display_name="RealESRGAN 4× GPU Upscaler (2× / 4× / 1440p / 4K)",
+        description="Native GPU batch RRDBNet 4× super-resolution for crisp 1440p & 4K remasters.",
         pack="core",
         backends=("flux3", "fibo2"),
-        shared_candidates=(
-            RESTOREPHOTO_MODELS_DIR / "RealESRGAN_x2plus.pth",
-            SIBLING_RESTOREPHOTO_ROOT / "models" / "RealESRGAN_x2plus.pth",
+        install_kind="realesrgan_zip",
+        direct_url=(
+            "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-macos.zip"
+            if IS_MACOS
+            else (
+                "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip"
+                if IS_WINDOWS
+                else "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip"
+            )
+        ),
+    ),
+    "rife_v46": ModelSpec(
+        key="rife_v46",
+        filename=f"rife-ncnn-vulkan{EXE_SUFFIX}",
+        repo_id="nihui/rife-ncnn-vulkan",
+        hf_filename="rife-v4.6",
+        approx_gb=0.43,
+        display_name="RIFE v4.6 GPU Frame Generator (24–120 fps)",
+        description="Neural arbitrary-FPS frame interpolation (e.g. 14 → 60 / 120 fps) with shot-cut isolation.",
+        pack="optional",
+        backends=(),
+        install_kind="rife_zip",
+        direct_url=(
+            "https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-macos.zip"
+            if IS_MACOS
+            else (
+                "https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-windows.zip"
+                if IS_WINDOWS
+                else "https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-ubuntu.zip"
+            )
         ),
     ),
     "flux3_klein_q6": ModelSpec(
@@ -217,13 +246,13 @@ PACK_DEFINITIONS: dict[str, dict[str, object]] = {
     "quality": {
         "id": "quality",
         "title": "Qualitäts-Paket (Empfohlen)",
-        "subtitle": "FLUX.3 Image Klein Q6_K + 9B Prompt-Upsampler + Szenen-KI + 2× Upscaler",
+        "subtitle": "FLUX.3 Image Klein Q6_K + 9B Prompt-Upsampler + Szenen-KI + 4× GPU Upscaler",
         "badge": "Beste Farbtreue",
         "keys": [
             "qwen3vl_4b",
             "qwen3vl_4b_mmproj",
             "flux2_vae",
-            "realesrgan_x2",
+            "realesrgan_x4",
             "flux3_klein_q6",
             "flux3_pup",
             "flux3_pup_mmproj",
@@ -233,13 +262,13 @@ PACK_DEFINITIONS: dict[str, dict[str, object]] = {
     "fast": {
         "id": "fast",
         "title": "Schnell-Paket (Fibo 2.0 Turbo)",
-        "subtitle": "4-Step Schnell-Kolorierung + Szenen-KI + 2× Upscaler (~2× schneller für lange Videos)",
+        "subtitle": "4-Step Schnell-Kolorierung + Szenen-KI + 4× GPU Upscaler (~2× schneller für lange Videos)",
         "badge": "4-Step Turbo",
         "keys": [
             "qwen3vl_4b",
             "qwen3vl_4b_mmproj",
             "flux2_vae",
-            "realesrgan_x2",
+            "realesrgan_x4",
             "fibo2_edit_turbo",
         ],
     },
@@ -325,6 +354,88 @@ def resolve_llama_mtmd_cli() -> Path:
     raise FileNotFoundError(f"llama-mtmd-cli{EXE_SUFFIX} not found. Install via {hint}.")
 
 
+def find_realesrgan_cli() -> tuple[Path, Path] | None:
+    """Locate `realesrgan-ncnn-vulkan[.exe]` and its `models/` directory containing `realesrgan-x4plus`."""
+    env_override = os.environ.get("RESTOREVIDEO_REALESRGAN_CLI")
+    if env_override and Path(env_override).is_file():
+        exe_p = Path(env_override).resolve()
+        models_d = exe_p.parent / "models"
+        if models_d.is_dir():
+            return exe_p, models_d
+
+    bin_name = f"realesrgan-ncnn-vulkan{EXE_SUFFIX}"
+    for cand_dir in (
+        get_bin_dir() / "realesrgan",
+        PROJECT_ROOT / "bin" / "realesrgan",
+        get_bin_dir(),
+    ):
+        exe_p = cand_dir / bin_name
+        models_d = cand_dir / "models"
+        if exe_p.is_file() and (models_d / "realesrgan-x4plus.bin").is_file():
+            return exe_p.resolve(), models_d.resolve()
+
+    which_bin = shutil.which(bin_name) or shutil.which("realesrgan-ncnn-vulkan")
+    if which_bin:
+        exe_p = Path(which_bin).resolve()
+        models_d = exe_p.parent / "models"
+        if (models_d / "realesrgan-x4plus.bin").is_file():
+            return exe_p, models_d
+    return None
+
+
+def resolve_realesrgan_cli() -> tuple[Path, Path]:
+    found = find_realesrgan_cli()
+    if found:
+        return found
+    raise FileNotFoundError(
+        f"realesrgan-ncnn-vulkan{EXE_SUFFIX} (4× GPU Upscaler) nicht gefunden. "
+        "Bitte im Modell-Manager herunterladen oder scripts/setup_windows.ps1 / setup_macos.sh ausführen."
+    )
+
+
+def find_rife_cli() -> tuple[Path, Path] | None:
+    """Locate `rife-ncnn-vulkan[.exe]` and its `rife-v4.6` model directory."""
+    env_override = os.environ.get("RESTOREVIDEO_RIFE_CLI")
+    if env_override and Path(env_override).is_file():
+        exe_p = Path(env_override).resolve()
+        for mname in ("rife-v4.6", "rife-v4"):
+            md = exe_p.parent / mname
+            if (md / "flownet.bin").is_file():
+                return exe_p, md
+
+    bin_name = f"rife-ncnn-vulkan{EXE_SUFFIX}"
+    for cand_dir in (
+        get_bin_dir() / "rife",
+        PROJECT_ROOT / "bin" / "rife",
+        get_bin_dir(),
+    ):
+        exe_p = cand_dir / bin_name
+        if exe_p.is_file():
+            for mname in ("rife-v4.6", "rife-v4"):
+                md = cand_dir / mname
+                if (md / "flownet.bin").is_file():
+                    return exe_p.resolve(), md.resolve()
+
+    which_bin = shutil.which(bin_name) or shutil.which("rife-ncnn-vulkan")
+    if which_bin:
+        exe_p = Path(which_bin).resolve()
+        for mname in ("rife-v4.6", "rife-v4"):
+            md = exe_p.parent / mname
+            if (md / "flownet.bin").is_file():
+                return exe_p, md
+    return None
+
+
+def resolve_rife_cli() -> tuple[Path, Path]:
+    found = find_rife_cli()
+    if found:
+        return found
+    raise FileNotFoundError(
+        f"rife-ncnn-vulkan{EXE_SUFFIX} (RIFE v4.6 GPU Frame Generator) nicht gefunden. "
+        "Bitte im Modell-Manager herunterladen."
+    )
+
+
 def free_disk_gb(path: Path | None = None) -> float:
     """Return free disk space in decimal GB."""
     target = path or get_models_dir()
@@ -339,8 +450,25 @@ def get_model_target_path(key: str) -> Path:
 
 
 def is_model_installed(key: str) -> tuple[bool, Path | None, int]:
-    """Check whether a model exists locally or via shared read-only candidate (including RestorePhoto)."""
+    """Check whether a model or GPU runtime exists locally or via shared read-only candidate (including RestorePhoto)."""
     spec = MODEL_SPECS[key]
+
+    if spec.install_kind == "realesrgan_zip":
+        found = find_realesrgan_cli()
+        if found is None:
+            return False, None, 0
+        exe_p, models_d = found
+        total_b = sum(p.stat().st_size for p in exe_p.parent.rglob("*") if p.is_file())
+        return True, exe_p, total_b
+
+    if spec.install_kind == "rife_zip":
+        found = find_rife_cli()
+        if found is None:
+            return False, None, 0
+        exe_p, model_d = found
+        total_b = sum(p.stat().st_size for p in exe_p.parent.rglob("*") if p.is_file())
+        return True, exe_p, total_b
+
     target = get_model_target_path(key)
     if target.exists() and target.stat().st_size > 0:
         resolved = target.resolve()

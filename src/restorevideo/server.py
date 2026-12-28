@@ -43,6 +43,8 @@ from restorevideo.models import (
     JobCancelledError,
     PACK_DEFINITIONS,
     find_llama_mtmd_cli,
+    find_realesrgan_cli,
+    find_rife_cli,
     find_sd_cli,
     is_model_installed,
     list_models_status,
@@ -105,22 +107,50 @@ def _build_output_label(
     quant: str,
     is_custom_zones: bool,
     custom_note: str = "",
+    upscale: str | None = None,
+    target_fps: float | None = None,
+    stabilization: str = "off",
+    is_preview: bool = False,
 ) -> str:
     base = _format_backend_short(backend, quant)
+    tags: list[str] = []
+    if is_preview:
+        tags.append("Preview")
+    if upscale and upscale.lower() not in ("none", "1x", "off"):
+        tags.append("4K" if upscale.lower() == "2160p" else upscale.upper())
+    if target_fps and target_fps > 0:
+        tags.append(f"{int(round(target_fps))}fps")
+    if stabilization and stabilization.lower() not in ("off", "none"):
+        tags.append(f"Stab-{stabilization[0].upper()}")
+
+    suffix = f" ({' · '.join(tags)})" if tags else ""
     if custom_note.strip():
-        return f"#{version_num} · {custom_note.strip()}"
+        return f"#{version_num} · {custom_note.strip()}{suffix}"
     if is_custom_zones:
-        return f"#{version_num} · Zonen-Edit ({base})"
-    return f"#{version_num} · {base}"
+        return f"#{version_num} · Zonen-Edit ({base}){suffix}"
+    if is_preview:
+        return f"#{version_num} · Preview ROI{suffix}"
+    return f"#{version_num} · {base}{suffix}"
 
 
 # ---------------------------------------------------------------------------
 # Job & Settings Models
 # ---------------------------------------------------------------------------
+class RoiModel(BaseModel):
+    x: float = Field(ge=0.0, le=0.95)
+    y: float = Field(ge=0.0, le=0.95)
+    w: float = Field(ge=0.05, le=1.0)
+    h: float = Field(ge=0.05, le=1.0)
+
+
 class JobSettingsModel(BaseModel):
     backend: str = "flux3"  # "flux3" | "fibo2"
     quant: str = "q6"
-    upscale: str | None = None  # None | "2x"
+    upscale: str | None = None  # None | "2x" | "4x" | "1440p" | "2160p"
+    stabilization: str = "off"  # "off" | "low" | "medium" | "high"
+    target_fps: float | None = None  # None | 24 | 30 | 50 | 60 | 120
+    roi: RoiModel | None = None
+    preview_mode: bool = False
     keep_border: bool = False
     preserve_audio: bool = True
     use_pup: bool = True
@@ -248,7 +278,14 @@ class StudioEngine:
         self.outputs_dir.mkdir(parents=True, exist_ok=True)
         self.collections_file = self.outputs_dir / "collections.json"
 
-        boot_sys = collect_system_info(find_sd_cli(), find_llama_mtmd_cli())
+        esr_found = find_realesrgan_cli()
+        rife_found = find_rife_cli()
+        boot_sys = collect_system_info(
+            find_sd_cli(),
+            find_llama_mtmd_cli(),
+            esr_found[0] if esr_found else None,
+            rife_found[0] if rife_found else None,
+        )
         self.calibrator = TimingCalibrator(
             storage_path=get_app_data_dir() / "timing_profile.json",
             gpu_backend=boot_sys.gpu_backend,
@@ -664,15 +701,20 @@ class StudioEngine:
             self._wake_event.set()
         return job
 
-    def check_backend_models_ready(self, backend: str) -> tuple[bool, list[str]]:
+    def check_backend_models_ready(self, backend: str, upscale: str | None = None) -> tuple[bool, list[str]]:
         pack_key = "quality" if backend == "flux3" else "fast"
-        req_keys = list(PACK_DEFINITIONS[pack_key]["keys"])  # type: ignore[arg-type]
+        req_keys = [
+            k
+            for k in PACK_DEFINITIONS[pack_key]["keys"]  # type: ignore[index]
+            if k != "realesrgan_x4" or bool(upscale and str(upscale).lower() not in ("none", "1x", "off"))
+        ]
         missing = [k for k in req_keys if not is_model_installed(k)[0]]
         return (len(missing) == 0, missing)
 
     def enqueue_jobs(self, job_ids: list[str] | None, settings: JobSettingsModel | None) -> list[dict[str, Any]]:
         target_backend = settings.backend if settings else "flux3"
-        ready, missing = self.check_backend_models_ready(target_backend)
+        target_upscale = settings.upscale if settings else None
+        ready, missing = self.check_backend_models_ready(target_backend, upscale=target_upscale)
         if not ready:
             raise HTTPException(
                 status_code=409,
@@ -733,7 +775,10 @@ class StudioEngine:
             raise HTTPException(status_code=409, detail="Auftrag läuft bereits.")
 
         eff_settings = settings.model_dump() if settings else dict(job.settings)
-        ready, missing = self.check_backend_models_ready(eff_settings.get("backend", "flux3"))
+        ready, missing = self.check_backend_models_ready(
+            eff_settings.get("backend", "flux3"),
+            upscale=eff_settings.get("upscale"),
+        )
         if not ready:
             raise HTTPException(
                 status_code=409,
@@ -1015,6 +1060,11 @@ class StudioEngine:
         keep_border = bool(cfg.get("keep_border", False))
         preserve_audio = bool(cfg.get("preserve_audio", True))
         upscale = cfg.get("upscale")
+        stabilization = str(cfg.get("stabilization", "off") or "off")
+        target_fps_raw = cfg.get("target_fps")
+        target_fps = float(target_fps_raw) if target_fps_raw is not None else None
+        roi_cfg = cfg.get("roi")
+        preview_mode = bool(cfg.get("preview_mode", False)) or bool(roi_cfg)
         keyframe_interval = int(cfg.get("keyframe_interval", 24))
         scene_detect = bool(cfg.get("scene_detect", True))
         deflicker = bool(cfg.get("deflicker", True))
@@ -1028,8 +1078,10 @@ class StudioEngine:
         cg_tag = f"cg{int(round(chroma_gain * 100))}"
         alb_tag = "_alb" if allow_albedo else ""
         kf_tag = f"kf{keyframe_interval}"
+        st_tag = f"_st{stabilization[0]}" if stabilization.lower() != "off" else ""
+        pv_tag = "_prev" if preview_mode else ""
         z_tag = f"_z{uuid.uuid4().hex[:4]}" if is_custom_recolor else ""
-        run_tag = f"v{base_ver_num}_{backend}_s{seed}_{cg_tag}{alb_tag}_{kf_tag}{z_tag}"
+        run_tag = f"v{base_ver_num}_{backend}_s{seed}_{cg_tag}{alb_tag}_{kf_tag}{st_tag}{pv_tag}{z_tag}"
 
         last_broadcast = 0.0
         cur_stage_tracker = {"code": "", "t0": time.time()}
@@ -1085,6 +1137,10 @@ class StudioEngine:
                 deflicker=deflicker,
                 temporal_denoise=temporal_denoise,
                 deinterlace=deinterlace,
+                stabilization=stabilization,
+                target_fps=target_fps,
+                roi=roi_cfg,
+                preview_mode=preview_mode,
                 trim_start=trim_start,
                 trim_end=trim_end,
                 run_tag=run_tag,
@@ -1103,6 +1159,10 @@ class StudioEngine:
                 "backend": backend,
                 "quant": quant,
                 "upscale": upscale,
+                "stabilization": stabilization,
+                "target_fps": target_fps,
+                "roi": roi_cfg,
+                "preview_mode": preview_mode,
                 "keep_border": keep_border,
                 "preserve_audio": preserve_audio,
                 "use_pup": use_pup,
@@ -1134,6 +1194,10 @@ class StudioEngine:
                         quant=quant,
                         is_custom_zones=is_custom_recolor,
                         custom_note=run_label,
+                        upscale=v.upscale_mode,
+                        target_fps=v.target_fps,
+                        stabilization=v.stabilization_mode,
+                        is_preview=v.is_preview,
                     )
                     out_entry = self._refresh_output_urls(
                         {
@@ -1169,8 +1233,9 @@ class StudioEngine:
                 job.raw_input_url = job.raw_input_url or register_media(in_path_obj)
                 job.input_url = latest_o.get("aligned_input_url") or job.raw_input_url
                 job.mastered_gray_url = latest_o.get("mastered_gray_url")
-                job.width = out_meta.width or job.width
-                job.height = out_meta.height or job.height
+                if not latest_o.get("is_preview"):
+                    job.width = out_meta.width or job.width
+                    job.height = out_meta.height or job.height
                 job.prep = prep_d
                 if not is_custom_recolor or job.scene_spec is None:
                     job.scene_spec = rep.scene_spec
@@ -1220,7 +1285,7 @@ class StudioEngine:
 # FastAPI Application Factory
 # ---------------------------------------------------------------------------
 def create_app() -> FastAPI:
-    api = FastAPI(title="RestoreVideo Studio Engine", version="0.1.0")
+    api = FastAPI(title="RestoreVideo Studio Engine", version="0.2.0")
     api.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -1233,13 +1298,20 @@ def create_app() -> FastAPI:
 
     @api.get("/api/health")
     def health() -> dict[str, object]:
-        return {"ok": True, "version": "0.1.0"}
+        return {"ok": True, "version": "0.2.0"}
 
     @api.get("/api/system")
     def system_status() -> dict[str, object]:
         sd_p = find_sd_cli()
         ll_p = find_llama_mtmd_cli()
-        d = collect_system_info(sd_p, ll_p).to_dict()
+        esr_f = find_realesrgan_cli()
+        rife_f = find_rife_cli()
+        d = collect_system_info(
+            sd_p,
+            ll_p,
+            esr_f[0] if esr_f else None,
+            rife_f[0] if rife_f else None,
+        ).to_dict()
         d["timing_profile"] = studio.calibrator.get_profile_dict()
         return d
 
@@ -1402,8 +1474,10 @@ def create_app() -> FastAPI:
         v_num = out_entry.get("version_num", 1)
         backend_tag = out_entry.get("backend", "flux3")
         seed_tag = out_entry.get("seed_used", 42)
-        res_tag = "2x" if (req.resolution == "2x" and out_entry.get("output_2x_path")) else "1x"
-        dest_path = dest_dir / f"{clean_stem}_v{v_num}_{backend_tag}_s{seed_tag}_{res_tag}.mp4"
+        up_mode = out_entry.get("upscale_mode") or ("2x" if (req.resolution == "2x" and out_entry.get("output_2x_path")) else "1x")
+        fps_tag = f"_{int(round(float(out_entry.get('fps'))))}fps" if out_entry.get("target_fps") else ""
+        prev_tag = "_preview" if out_entry.get("is_preview") else ""
+        dest_path = dest_dir / f"{clean_stem}_v{v_num}_{backend_tag}_s{seed_tag}_{up_mode}{fps_tag}{prev_tag}.mp4"
         shutil.copy2(src, dest_path)
         if req.reveal:
             reveal_in_file_manager(dest_path)

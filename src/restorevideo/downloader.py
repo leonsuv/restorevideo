@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import os
+import shutil
+import stat
 import threading
 import time
 import urllib.parse
 import urllib.request
+import zipfile
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -18,7 +21,7 @@ from restorevideo.models import (
     get_model_target_path,
     is_model_installed,
 )
-from restorevideo.platform_paths import get_models_dir
+from restorevideo.platform_paths import EXE_SUFFIX, IS_WINDOWS, get_bin_dir, get_models_dir
 
 
 @dataclass
@@ -135,6 +138,15 @@ class ModelDownloadManager:
             if self._state.active and self._state.current_key == key:
                 raise RuntimeError("Modell wird gerade heruntergeladen – bitte zuerst abbrechen.")
 
+        spec = MODEL_SPECS[key]
+        if spec.install_kind in ("realesrgan_zip", "rife_zip"):
+            sub = "realesrgan" if spec.install_kind == "realesrgan_zip" else "rife"
+            target_dir = get_bin_dir() / sub
+            if target_dir.is_dir():
+                shutil.rmtree(target_dir, ignore_errors=True)
+                return True
+            return False
+
         target = get_model_target_path(key)
         part = target.with_suffix(target.suffix + ".part")
         removed = False
@@ -208,22 +220,33 @@ class ModelDownloadManager:
         if installed and existing is not None:
             return existing
 
+        if spec.install_kind in ("realesrgan_zip", "rife_zip"):
+            return self._download_and_extract_runtime_zip(key)
+
         target = get_model_target_path(key)
         part_path = target.with_suffix(target.suffix + ".part")
-        resume_bytes = part_path.stat().st_size if part_path.is_file() else 0
-
         quoted_file = "/".join(urllib.parse.quote(seg, safe="") for seg in spec.hf_filename.split("/"))
         url = f"https://huggingface.co/{spec.repo_id}/resolve/main/{quoted_file}?download=true"
+        self._stream_download_file(url, part_path, approx_bytes=int(spec.approx_gb * 1e9))
 
-        headers = {"User-Agent": "RestoreVideoStudio/0.1"}
+        if target.is_symlink() or target.exists():
+            target.unlink()
+        part_path.replace(target)
+        return target.resolve()
+
+    def _stream_download_file(self, url: str, part_path: Path, approx_bytes: int) -> None:
+        part_path.parent.mkdir(parents=True, exist_ok=True)
+        resume_bytes = part_path.stat().st_size if part_path.is_file() else 0
+
+        headers = {"User-Agent": "RestoreVideoStudio/0.2"}
         hf_token = os.environ.get("HF_TOKEN")
-        if hf_token:
+        if hf_token and "huggingface.co" in url:
             headers["Authorization"] = f"Bearer {hf_token}"
         if resume_bytes > 0:
             headers["Range"] = f"bytes={resume_bytes}-"
 
         req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=45) as resp:
+        with urllib.request.urlopen(req, timeout=60) as resp:
             status_code = getattr(resp, "status", 200)
             content_len = int(resp.headers.get("Content-Length") or 0)
             if status_code == 206 and resume_bytes > 0:
@@ -231,7 +254,7 @@ class ModelDownloadManager:
                 mode = "ab"
                 downloaded = resume_bytes
             else:
-                total_bytes = content_len or int(spec.approx_gb * 1e9)
+                total_bytes = content_len or approx_bytes
                 mode = "wb"
                 downloaded = 0
 
@@ -269,7 +292,56 @@ class ModelDownloadManager:
                         t_window = now
                         bytes_window = 0
 
-        if target.is_symlink() or target.exists():
-            target.unlink()
-        part_path.replace(target)
-        return target.resolve()
+    def _download_and_extract_runtime_zip(self, key: str) -> Path:
+        """Download official RealESRGAN or RIFE ncnn-vulkan zip and unpack only the lean required files."""
+        spec = MODEL_SPECS[key]
+        if not spec.direct_url:
+            raise RuntimeError(f"Keine Download-URL für {key} hinterlegt.")
+
+        sub = "realesrgan" if spec.install_kind == "realesrgan_zip" else "rife"
+        dest_dir = (get_bin_dir() / sub).resolve()
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        zip_part = dest_dir / f".{key}.zip.part"
+
+        self._stream_download_file(spec.direct_url, zip_part, approx_bytes=int(spec.approx_gb * 1e9))
+
+        try:
+            with zipfile.ZipFile(zip_part) as zf:
+                names = [n for n in zf.namelist() if not n.endswith("/")]
+                # Detect if zip has a single top-level wrapper folder
+                top_dirs = {Path(n).parts[0] for n in names if len(Path(n).parts) > 1}
+                strip_top = len(top_dirs) == 1 and all(len(Path(n).parts) > 1 for n in names)
+
+                for member in names:
+                    parts = Path(member).parts
+                    rel = Path(*parts[1:]) if strip_top else Path(member)
+                    if spec.install_kind == "realesrgan_zip":
+                        if rel.suffix.lower() in {".jpg", ".jpeg", ".mp4", ".md"}:
+                            continue
+                        keep = True
+                    else:
+                        # Keep only the executable, runtime DLLs, and lean rife-v4.6 model folder (~18 MB total)
+                        keep = (
+                            rel.name in (f"rife-ncnn-vulkan{EXE_SUFFIX}", "vcomp140.dll", "vcomp140d.dll")
+                            or (len(rel.parts) >= 2 and rel.parts[0] == "rife-v4.6")
+                        )
+                    if not keep:
+                        continue
+                    dst = (dest_dir / rel).resolve()
+                    if not str(dst).startswith(str(dest_dir)):
+                        continue
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(member) as src_f, open(dst, "wb") as out_f:
+                        shutil.copyfileobj(src_f, out_f)
+                    if not IS_WINDOWS and dst.name in ("realesrgan-ncnn-vulkan", "rife-ncnn-vulkan"):
+                        dst.chmod(dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        finally:
+            try:
+                zip_part.unlink()
+            except OSError:
+                pass
+
+        installed, resolved, _ = is_model_installed(key)
+        if not installed or resolved is None:
+            raise RuntimeError(f"Entpackte Laufzeitdateien für {key} wurden in {dest_dir} nicht gefunden.")
+        return resolved

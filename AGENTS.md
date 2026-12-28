@@ -1,16 +1,16 @@
 # AGENTS.md — Cross-Platform Engineering Rules & macOS Handoff (`macOS Metal` + `Windows CUDA`)
 
-Welcome! **RestoreVideo Studio (`v0.1.0`)** is a dual-platform (**macOS Apple Silicon Metal** + **Windows 11 NVIDIA CUDA**) local historical video restoration & temporal OKLab L*-locked colorization workstation — built 1:1 alongside **RestorePhoto Studio**.
+Welcome! **RestoreVideo Studio (`v0.2.0`)** is a dual-platform (**macOS Apple Silicon Metal** + **Windows 11 NVIDIA CUDA**) local historical video restoration, stabilization, 4K neural super-resolution, RIFE frame generation & temporal OKLab L*-locked colorization workstation — built 1:1 alongside **RestorePhoto Studio**.
 
 **READ THIS ENTIRE FILE BEFORE EDITING CODE, RUNNING GIT COMMANDS, OR TOUCHING GITHUB RELEASES.**
 
 ---
 
-## 1. Mission Brief for macOS Packaging: Add `RestoreVideo-macOS-arm64.dmg` to Release `v0.1.0`
+## 1. Mission Brief for macOS Packaging: Add `RestoreVideo-macOS-arm64.dmg` to Release `v0.2.0`
 
-`v0.1.0` ships with the Windows x64 WebView2 build (`RestoreVideo-Windows-x64.zip`), pre-compiled 25-language Pro Darkroom UI (`desktop-ui/dist/`), and live RTX 3060 Ti CUDA screenshots.
+`v0.2.0` ships with the Windows x64 WebView2 build (`RestoreVideo-Windows-x64.zip`), pre-compiled 25-language Pro Darkroom UI (`desktop-ui/dist/`), real GPU batch 4×/1440p/4K Super-Resolution (`RealESRGAN-x4plus`), shot-aware `24–120 fps` Frame Generation (`RIFE v4.6` + DIS Optical-Flow fallback), shot-aware Video Stabilization (`Off`/`Low`/`Med`/`High`), interactive Selected-Area (ROI) Fast Preview, and live RTX 3060 Ti CUDA verification screenshots.
 
-To attach the Apple Silicon `.dmg` (`RestoreVideo-macOS-arm64.dmg`) onto Release `v0.1.0`:
+To attach the Apple Silicon `.dmg` (`RestoreVideo-macOS-arm64.dmg`) onto Release `v0.2.0`:
 1. **Sync & Run Unit Tests First:**
    ```bash
    git pull --ff-only origin main
@@ -24,8 +24,8 @@ To attach the Apple Silicon `.dmg` (`RestoreVideo-macOS-arm64.dmg`) onto Release
    ```
 3. **Upload without Deleting Existing Windows Assets:**
    ```bash
-   gh release upload v0.1.0 dist/RestoreVideo-macOS-arm64.dmg --clobber
-   gh release view v0.1.0 --json assets
+   gh release upload v0.2.0 dist/RestoreVideo-macOS-arm64.dmg --clobber
+   gh release view v0.2.0 --json assets
    ```
 
 ---
@@ -37,8 +37,10 @@ To attach the Apple Silicon `.dmg` (`RestoreVideo-macOS-arm64.dmg`) onto Release
   - Stage 4 (`src/restorevideo/fuse.py`) propagates OKLab chrominance `(a, b)` bidirectionally across frames via same-modality DIS Optical Flow + forward-backward occlusion confidence gating, snaps chroma razor-sharply to every frame's `L_mastered` via confidence-weighted Edge-Halo Guided Filtering, applies motion-compensated temporal chroma smoothing, and locks exact `L_mastered` via 12-step hue-preserving gamut bisection.
 - **Zero-Duplication Weight Sharing with RestorePhoto:**
   - `src/restorevideo/models.py` checks `%LOCALAPPDATA%\RestorePhoto\models` / `~/Library/Application Support/RestorePhoto/models` in `shared_candidates` so users who already installed RestorePhoto share all ~20 GB of GGUF/VAE weights without downloading twice.
-- **Windows DLL Isolation (`bin/sd/` vs `bin/llama/`):**
-  - Keep `.\bin\sd\sd-cli.exe` and `.\bin\llama\llama-mtmd-cli.exe` in strictly separated subdirectories so `stable-diffusion.cpp` and `llama.cpp` `ggml*.dll` versions never collide.
+- **Windows Binary Isolation (`bin/sd/`, `bin/llama/`, `bin/realesrgan/`, `bin/rife/`):**
+  - Keep `sd-cli.exe`, `llama-mtmd-cli.exe`, `realesrgan-ncnn-vulkan.exe`, and `rife-ncnn-vulkan.exe` in strictly separated subdirectories so `ggml*.dll` / `vcomp140.dll` versions never collide.
+- **Strict Real-SR Verification (`src/restorevideo/upscale.py`):**
+  - Never route upscaling through `sd-cli -M upscale` with `RealESRGAN_x2plus.pth` (silently fails with `rc=0`). Always run batch GPU `RealESRGAN-x4plus` via `realesrgan-ncnn-vulkan` and assert true `>= 3×` raw output dimensions before resizing cleanly to `2×`, `1440p`, `2160p (4K)`, or `4×`.
 - **Windows 8 GB VRAM Protections (RTX 3060 Ti):**
   - Keep `sd-cli -M dgl --run-once on` in `colorize.py`, `"-ngl", "99" if IS_MACOS else "auto"` in `describe.py`, and `Q4_K_M` (5.63 GB) on Windows for `flux3_pup` in `models.py`.
 - **25-Language Parity (`desktop-ui/src/lib/locales.json`):**

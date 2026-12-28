@@ -190,13 +190,13 @@ export function translateBackendMessage(
   const msg = rawMsg.trim();
   if (!msg) return "";
 
-  if (/^(?:Stage 1\/5|Stufe 1\/5):/i.test(msg)) {
+  if (/^(?:Stage 1\/[56]|Stufe 1\/[56]):/i.test(msg)) {
     return t("Stage 1/5: Video decoding, scene cuts, deflicker & mastering …");
   }
-  if (/^(?:Stage 2\/5|Stufe 2\/5):/i.test(msg)) {
+  if (/^(?:Stage 2\/[56]|Stufe 2\/[56]):/i.test(msg)) {
     return t("Stage 2/5: Scene AI analyzing era, light & video zones …");
   }
-  if (/^(?:Stage 2b\/5|Stufe 2b\/5):/i.test(msg)) {
+  if (/^(?:Stage 2b\/[56]|Stufe 2b\/[56]):/i.test(msg)) {
     return t("Stage 2b/5: Prompt Upsampler (9B) detailing zone colors …");
   }
 
@@ -209,17 +209,26 @@ export function translateBackendMessage(
   }
 
   const mPropFrame = msg.match(/(?:Frame)\s+(\d+)\/(\d+)/i);
-  if (/^(?:Stage 4\/5|Stufe 4\/5):/i.test(msg) && mPropFrame) {
+  if (/^(?:Stage 4\/[56]|Stufe 4\/[56]):/i.test(msg) && mPropFrame) {
     return t("Stage 4/5: OKLab propagation frame {0}/{1} …", mPropFrame[1], mPropFrame[2]);
   }
-  if (/^(?:Stage 4\/5|Stufe 4\/5):/i.test(msg)) {
+  if (/^(?:Stage 4\/[56]|Stufe 4\/[56]):/i.test(msg)) {
     return t("Stage 4/5: Bidirectional optical-flow chroma propagation …");
   }
 
-  if (/^(?:Stage 4b\/5|Stufe 4b\/5):/i.test(msg) && mPropFrame) {
-    return t("Stage 4b/5: 2× Super-Resolution frame {0}/{1} …", mPropFrame[1], mPropFrame[2]);
+  if (/^(?:Stage 4b\/[56]|Stufe 4b\/[56]):/i.test(msg) && mPropFrame) {
+    return t("Neural Super-Resolution frame {0}/{1} …", mPropFrame[1], mPropFrame[2]);
   }
-  if (/^(?:Stage 5\/5|Stufe 5\/5):/i.test(msg)) {
+  if (/^(?:Stage 4b\/[56]|Stufe 4b\/[56]):/i.test(msg)) {
+    return t("Starting RealESRGAN 4× GPU Super-Resolution …");
+  }
+  if (/^(?:Stage 4c\/[56]|Stufe 4c\/[56]):/i.test(msg) && mPropFrame) {
+    return t("Frame Generation frame {0}/{1} …", mPropFrame[1], mPropFrame[2]);
+  }
+  if (/^(?:Stage 4c\/[56]|Stufe 4c\/[56]):/i.test(msg)) {
+    return t("Generating interpolated frames …");
+  }
+  if (/^(?:Stage 5\/[56]|Stufe 5\/[56]):/i.test(msg)) {
     return t("Stage 5/5: H.264 MP4 encoding, audio mux & 300% video audit …");
   }
   if (/^(?:Video-Restaurierung abgeschlossen|Video restoration complete)/i.test(msg)) {

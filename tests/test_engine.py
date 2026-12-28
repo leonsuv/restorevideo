@@ -273,3 +273,121 @@ def test_spatial_anti_sepia_and_achromatic_sanitizer() -> None:
     assert repaired["era_and_setting"] == "1940s"
     assert repaired["zones"][0]["zone"] == "sky"
 
+
+def test_video_stabilization_reduces_synthetic_camera_shake_with_zero_black_borders() -> None:
+    from restorevideo.stabilize import stabilize_video_frames
+
+    # Build a richly textured 240x320 archival canvas and crop a 180x240 shaky camera window out of it
+    rng = np.random.default_rng(7)
+    base_h, base_w = 240, 320
+    yy, xx = np.mgrid[0:base_h, 0:base_w].astype(np.float32)
+    tex = (
+        128.0
+        + 48.0 * np.sin(xx * 0.14) * np.cos(yy * 0.12)
+        + 32.0 * np.cos((xx + yy) * 0.09)
+        + rng.normal(0.0, 12.0, size=(base_h, base_w))
+    )
+    # Add crisp architectural rectangles so goodFeaturesToTrack locks firmly
+    for r in range(30, 210, 36):
+        for c in range(36, 284, 44):
+            tex[r : r + 14, c : c + 16] = 215.0 if ((r + c) % 2 == 0) else 45.0
+    canvas = np.clip(tex, 18, 240).astype(np.uint8)
+    canvas_rgb = np.stack([canvas, canvas, canvas], axis=-1)
+
+    frames: list[np.ndarray] = []
+    vh, vw = 180, 240
+    ox, oy = 40.0, 30.0
+    for t in range(24):
+        # High-frequency alternating handheld wobble +-6px X, +-5px Y
+        jx = 6.0 * np.sin(t * 1.9) + 2.5 * np.cos(t * 2.7)
+        jy = 5.0 * np.cos(t * 2.1)
+        x0 = int(round(ox + jx))
+        y0 = int(round(oy + jy))
+        frames.append(canvas_rgb[y0 : y0 + vh, x0 : x0 + vw].copy())
+
+    shots = [ShotSegment(0, 0, len(frames) - 1, [0, len(frames) - 1], 12)]
+    stab_frames, _, metrics = stabilize_video_frames(frames, shots=shots, fps=24.0, mode="high")
+
+    assert len(stab_frames) == len(frames)
+    assert metrics.mode == "high"
+    assert metrics.tracked_pairs >= 20
+    assert metrics.shake_before_px > 4.0
+    assert metrics.shake_after_px < metrics.shake_before_px * 0.45
+    assert metrics.shake_reduction_pct >= 55.0
+    assert metrics.auto_zoom_factor > 1.01
+    # Verify zero pure-black border corners introduced
+    for fr in stab_frames:
+        assert int(fr[0, 0, 0]) > 5 and int(fr[-1, -1, 0]) > 5
+
+
+def test_frame_generation_arbitrary_fps_14_to_60_and_shot_cut_isolation(tmp_path: Path) -> None:
+    from restorevideo.interpolate import interpolate_video_frames_by_shot
+
+    h, w = 96, 128
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+
+    # Shot 1 (frames 0..6 @ 14fps): bright vertical bar moving rightward on dark background
+    shot1: list[np.ndarray] = []
+    for i in range(7):
+        cx = 28.0 + i * 10.0
+        bar = np.exp(-((xx - cx) ** 2) / 18.0)
+        g = np.clip(35.0 + 190.0 * bar, 0, 255).astype(np.uint8)
+        shot1.append(np.stack([g, g, g], axis=-1))
+
+    # Shot 2 (frames 7..13 @ 14fps): completely different bright horizontal band (hard scene cut!)
+    shot2: list[np.ndarray] = []
+    for i in range(7):
+        cy = 24.0 + i * 8.0
+        band = np.exp(-((yy - cy) ** 2) / 18.0)
+        g = np.clip(180.0 - 140.0 * band, 0, 255).astype(np.uint8)
+        shot2.append(np.stack([g, g, g], axis=-1))
+
+    shots = [
+        ShotSegment(0, 0, 6, [0, 6], 3),
+        ShotSegment(1, 7, 13, [7, 13], 10),
+    ]
+    out_frames, out_fps, metrics = interpolate_video_frames_by_shot(
+        frames_rgb=shot1 + shot2,
+        shots=shots,
+        src_fps=14.0,
+        target_fps=60.0,
+        work_dir=tmp_path,
+        prefer_rife=False,  # deterministic CI test of Bidirectional Occlusion-Gated Optical-Flow synthesizer
+    )
+    assert out_fps == 60.0
+    assert metrics.enabled is True
+    assert metrics.backend == "dis-optical-flow-cpu"
+    assert metrics.shots_processed == 2
+    # 7 frames * (60/14) = 30 per shot -> 60 total frames
+    assert 56 <= len(out_frames) <= 64
+
+    # Verify strict shot-cut isolation: last frame of Shot 1 must remain dark bg (~35-60 mean), first frame of Shot 2 bright (~140+)
+    cut_idx = len(out_frames) // 2
+    assert float(np.mean(out_frames[cut_idx - 1])) < 85.0
+    assert float(np.mean(out_frames[cut_idx])) > 130.0
+
+
+def test_upscale_target_resolution_and_roi_pixel_box() -> None:
+    from restorevideo.prep import SpatialRoi, compute_roi_pixel_box
+    from restorevideo.upscale import compute_target_resolution
+
+    # 980p video -> 1440p and 2160p (4K) & 4x
+    w_1440, h_1440, s_1440 = compute_target_resolution(1306, 980, "1440p")
+    assert h_1440 == 1440 and w_1440 % 2 == 0 and s_1440 > 1.4
+
+    w_4k, h_4k, s_4k = compute_target_resolution(1306, 980, "2160p")
+    assert h_4k == 2160 and w_4k % 2 == 0 and s_4k > 2.1
+
+    w_4x, h_4x, s_4x = compute_target_resolution(948, 714, "4x")
+    assert (w_4x, h_4x) == (3792, 2856) and s_4x == 4.0
+
+    # ROI pixel box stays clamped & even-aligned, and 4K ROI preview preserves full-frame 4K scale density
+    x0, y0, x1, y1 = compute_roi_pixel_box(948, 714, SpatialRoi(0.25, 0.25, 0.40, 0.40))
+    assert (x1 - x0) % 2 == 0 and (y1 - y0) % 2 == 0
+    assert 0 <= x0 < x1 <= 948 and 0 <= y0 < y1 <= 714
+
+    roi_w_4k, roi_h_4k, roi_scale = compute_target_resolution(x1 - x0, y1 - y0, "2160p", roi_full_src_h=714)
+    full_w_4k, full_h_4k, full_scale = compute_target_resolution(948, 714, "2160p")
+    assert abs(roi_scale - full_scale) < 0.05
+    assert roi_w_4k % 2 == 0 and roi_h_4k % 2 == 0
+

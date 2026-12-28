@@ -102,7 +102,46 @@ if (-not (Test-Path "$LlamaDir\llama-mtmd-cli.exe")) {
         Install-ReleaseZip -DownloadUrl $PickedCudaRt.browser_download_url -DestDir $LlamaDir -Label $PickedCudaRt.name
     }
 } else {
-    Write-Host "==> [4/4] llama-mtmd-cli.exe already installed in .\bin\llama" -ForegroundColor Green
+    Write-Host "==> [4/6] llama-mtmd-cli.exe already installed in .\bin\llama" -ForegroundColor Green
+}
+
+# 5. Download RealESRGAN-ncnn-vulkan (4x / 1440p / 4K GPU Batch Super-Resolution) into .\bin\realesrgan
+$EsrDir = "$Root\bin\realesrgan"
+if (-not (Test-Path "$EsrDir\realesrgan-ncnn-vulkan.exe")) {
+    Write-Host "==> [5/6] Downloading realesrgan-ncnn-vulkan (4x GPU SR) into .\bin\realesrgan ..." -ForegroundColor Yellow
+    New-Item -ItemType Directory -Force -Path $EsrDir | Out-Null
+    $TmpEsr = Join-Path $env:TEMP "restorevideo_realesrgan.zip"
+    $TmpEsrExt = Join-Path $env:TEMP "restorevideo_realesrgan_ext"
+    Invoke-WebRequest -Uri "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip" -OutFile $TmpEsr -Headers $Headers
+    if (Test-Path $TmpEsrExt) { Remove-Item -Recurse -Force $TmpEsrExt }
+    Expand-Archive -Path $TmpEsr -DestinationPath $TmpEsrExt -Force
+    Copy-Item -Force "$TmpEsrExt\realesrgan-ncnn-vulkan.exe" "$EsrDir\"
+    Copy-Item -Force "$TmpEsrExt\vcomp140*.dll" "$EsrDir\" -ErrorAction SilentlyContinue
+    Copy-Item -Recurse -Force "$TmpEsrExt\models" "$EsrDir\"
+    Remove-Item -Force $TmpEsr -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $TmpEsrExt -ErrorAction SilentlyContinue
+} else {
+    Write-Host "==> [5/6] realesrgan-ncnn-vulkan.exe already installed in .\bin\realesrgan" -ForegroundColor Green
+}
+
+# 6. Download RIFE-ncnn-vulkan (RIFE v4.6 GPU Frame Generation 24-120fps) into .\bin\rife
+$RifeDir = "$Root\bin\rife"
+if (-not (Test-Path "$RifeDir\rife-ncnn-vulkan.exe")) {
+    Write-Host "==> [6/6] Downloading rife-ncnn-vulkan (RIFE v4.6 GPU Frame Gen) into .\bin\rife ..." -ForegroundColor Yellow
+    New-Item -ItemType Directory -Force -Path $RifeDir | Out-Null
+    $TmpRife = Join-Path $env:TEMP "restorevideo_rife.zip"
+    $TmpRifeExt = Join-Path $env:TEMP "restorevideo_rife_ext"
+    Invoke-WebRequest -Uri "https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-windows.zip" -OutFile $TmpRife -Headers $Headers
+    if (Test-Path $TmpRifeExt) { Remove-Item -Recurse -Force $TmpRifeExt }
+    Expand-Archive -Path $TmpRife -DestinationPath $TmpRifeExt -Force
+    $RifeInner = Get-ChildItem -Directory $TmpRifeExt | Select-Object -First 1
+    Copy-Item -Force (Join-Path $RifeInner.FullName "rife-ncnn-vulkan.exe") "$RifeDir\"
+    Copy-Item -Force (Join-Path $RifeInner.FullName "vcomp140*.dll") "$RifeDir\" -ErrorAction SilentlyContinue
+    Copy-Item -Recurse -Force (Join-Path $RifeInner.FullName "rife-v4.6") "$RifeDir\"
+    Remove-Item -Force $TmpRife -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $TmpRifeExt -ErrorAction SilentlyContinue
+} else {
+    Write-Host "==> [6/6] rife-ncnn-vulkan.exe already installed in .\bin\rife" -ForegroundColor Green
 }
 
 Write-Host "`n==> Verifying GPU detection via sd-cli.exe --list-devices:" -ForegroundColor Cyan

@@ -56,6 +56,26 @@ if [[ ! -x "$STAGE_BIN/llama-mtmd-cli" ]]; then
   rm -rf "$ROOT/.build_tmp/llamacpp_static"
 fi
 
+if [[ ! -x "$STAGE_BIN/realesrgan/realesrgan-ncnn-vulkan" ]]; then
+  mkdir -p "$STAGE_BIN/realesrgan"
+  curl -LsSf -o "$ROOT/.build_tmp/esr_macos.zip" "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-macos.zip"
+  unzip -qo "$ROOT/.build_tmp/esr_macos.zip" -d "$STAGE_BIN/realesrgan"
+  chmod +x "$STAGE_BIN/realesrgan/realesrgan-ncnn-vulkan"
+  rm -f "$ROOT/.build_tmp/esr_macos.zip"
+fi
+
+if [[ ! -x "$STAGE_BIN/rife/rife-ncnn-vulkan" ]]; then
+  mkdir -p "$STAGE_BIN/rife"
+  curl -LsSf -o "$ROOT/.build_tmp/rife_macos.zip" "https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-macos.zip"
+  rm -rf "$ROOT/.build_tmp/rife_ext"
+  unzip -qo "$ROOT/.build_tmp/rife_macos.zip" -d "$ROOT/.build_tmp/rife_ext"
+  RIFE_INNER="$(find "$ROOT/.build_tmp/rife_ext" -maxdepth 1 -mindepth 1 -type d | head -n 1)"
+  cp "$RIFE_INNER/rife-ncnn-vulkan" "$STAGE_BIN/rife/"
+  cp -R "$RIFE_INNER/rife-v4.6" "$STAGE_BIN/rife/"
+  chmod +x "$STAGE_BIN/rife/rife-ncnn-vulkan"
+  rm -rf "$ROOT/.build_tmp/rife_macos.zip" "$ROOT/.build_tmp/rife_ext"
+fi
+
 echo "   Checking dynamic linkage (must only link macOS system frameworks / /usr/lib):"
 otool -L "$STAGE_BIN/sd-cli" "$STAGE_BIN/llama-mtmd-cli"
 if otool -L "$STAGE_BIN/sd-cli" "$STAGE_BIN/llama-mtmd-cli" | grep -E "/opt/homebrew|/usr/local"; then
@@ -86,7 +106,9 @@ find "$ENGINE_DIR/src" -name "__pycache__" -o -name "*.pyc" | xargs rm -rf || tr
 cp -R "$ROOT/desktop-ui/dist" "$ENGINE_DIR/desktop-ui/dist"
 cp "$STAGE_BIN/sd-cli" "$ENGINE_DIR/bin/sd-cli"
 cp "$STAGE_BIN/llama-mtmd-cli" "$ENGINE_DIR/bin/llama-mtmd-cli"
-chmod +x "$ENGINE_DIR/bin/sd-cli" "$ENGINE_DIR/bin/llama-mtmd-cli"
+cp -R "$STAGE_BIN/realesrgan" "$ENGINE_DIR/bin/realesrgan"
+cp -R "$STAGE_BIN/rife" "$ENGINE_DIR/bin/rife"
+chmod +x "$ENGINE_DIR/bin/sd-cli" "$ENGINE_DIR/bin/llama-mtmd-cli" "$ENGINE_DIR/bin/realesrgan/realesrgan-ncnn-vulkan" "$ENGINE_DIR/bin/rife/rife-ncnn-vulkan"
 
 cat > "$APP_DIR/Contents/Info.plist" << PLIST
 <?xml version="1.0" encoding="UTF-8"?>

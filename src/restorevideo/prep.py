@@ -64,6 +64,69 @@ class ShotSegment:
 
 
 @dataclass
+class SpatialRoi:
+    x: float  # normalized left [0..1]
+    y: float  # normalized top [0..1]
+    w: float  # normalized width (0..1]
+    h: float  # normalized height (0..1]
+
+    def to_dict(self) -> dict[str, float]:
+        return {
+            "x": round(float(self.x), 5),
+            "y": round(float(self.y), 5),
+            "w": round(float(self.w), 5),
+            "h": round(float(self.h), 5),
+        }
+
+
+def compute_roi_pixel_box(
+    frame_w: int,
+    frame_h: int,
+    roi: SpatialRoi | dict[str, float],
+    min_dim: int = 96,
+) -> tuple[int, int, int, int]:
+    """Convert normalized [0..1] ROI box into clamped, even-aligned `(x0, y0, x1, y1)` pixel coordinates."""
+    rx = float(roi.x if isinstance(roi, SpatialRoi) else roi["x"])
+    ry = float(roi.y if isinstance(roi, SpatialRoi) else roi["y"])
+    rw = float(roi.w if isinstance(roi, SpatialRoi) else roi["w"])
+    rh = float(roi.h if isinstance(roi, SpatialRoi) else roi["h"])
+
+    rx = max(0.0, min(0.95, rx))
+    ry = max(0.0, min(0.95, ry))
+    rw = max(0.05, min(1.0 - rx, rw))
+    rh = max(0.05, min(1.0 - ry, rh))
+
+    x0 = int(round(rx * frame_w))
+    y0 = int(round(ry * frame_h))
+    x1 = int(round((rx + rw) * frame_w))
+    y1 = int(round((ry + rh) * frame_h))
+
+    eff_min_w = min(frame_w, max(32, min_dim))
+    eff_min_h = min(frame_h, max(32, min_dim))
+    if (x1 - x0) < eff_min_w:
+        cx = (x0 + x1) // 2
+        x0 = max(0, min(frame_w - eff_min_w, cx - eff_min_w // 2))
+        x1 = x0 + eff_min_w
+    if (y1 - y0) < eff_min_h:
+        cy = (y0 + y1) // 2
+        y0 = max(0, min(frame_h - eff_min_h, cy - eff_min_h // 2))
+        y1 = y0 + eff_min_h
+
+    # Ensure even width & height for clean H.264 yuv420p encoding
+    x0 = x0 - (x0 % 2)
+    y0 = y0 - (y0 % 2)
+    w_box = max(2, (x1 - x0) - ((x1 - x0) % 2))
+    h_box = max(2, (y1 - y0) - ((y1 - y0) % 2))
+    x1 = min(frame_w, x0 + w_box)
+    y1 = min(frame_h, y0 + h_box)
+    if (x1 - x0) % 2 == 1 and x1 > x0 + 2:
+        x1 -= 1
+    if (y1 - y0) % 2 == 1 and y1 > y0 + 2:
+        y1 -= 1
+    return x0, y0, x1, y1
+
+
+@dataclass
 class VideoPrepResult:
     color_state: str
     residual_hue_summary: str
@@ -83,6 +146,12 @@ class VideoPrepResult:
     hero_ref_padded_path: Path
     hero_clean_gray_path: Path
     hero_orig_cropped_path: Path
+    vlm_hero_ref_padded_path: Path | None = None
+    stabilization: dict[str, Any] = field(default_factory=dict)
+    roi: dict[str, float] | None = None
+    roi_pixel_box: list[int] | None = None
+    full_cropped_w: int = 0
+    full_cropped_h: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -664,18 +733,19 @@ def run_stage1_video_prep(
     deflicker: bool = True,
     temporal_denoise: bool = True,
     deinterlace: bool = False,
+    stabilization_mode: str = "off",
+    roi: SpatialRoi | dict[str, float] | None = None,
     target_pixels: int = 360_000,
     cancel_event: threading.Event | None = None,
 ) -> tuple[VideoPrepResult, list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
-    """Execute Stage 1 end-to-end on CPU for an entire video clip.
+    """Execute Stage 1 end-to-end on CPU for an entire video clip (including optional stabilization & ROI crop).
 
-    Returns:
-        prep_result: Structured Stage 1 telemetry + shot/keyframe schedule
-        orig_full_frames: Original decoded RGB frames (before border crop)
-        orig_cropped_frames: Border-cropped RGB frames
-        clean_gray_frames: Cleaned, deflickered, denoised sRGB luminance [0..1] float32 per frame
-        mastered_gray_frames: Gamut-mastered sRGB luminance [0..1] float32 per frame
+    When `roi` is set (Selected-Area Fast Preview), shot detection, camera stabilization, and the full-frame VLM
+    reference are ALL computed on the full border-cropped frame FIRST, then cropped to the exact ROI box so preview
+    stabilization and scene colors match a full-frame render 1:1 while running 5x-15x faster.
     """
+    from restorevideo.stabilize import normalize_stabilization_mode, stabilize_video_frames
+
     work_dir.mkdir(parents=True, exist_ok=True)
     orig_full_frames, meta = decode_video_frames_rgb(
         input_path,
@@ -690,11 +760,67 @@ def run_stage1_video_prep(
     y2 = border.orig_h - border.bottom
     x1 = border.left
     x2 = border.orig_w - border.right
-    orig_cropped_frames = [f[y1:y2, x1:x2] for f in orig_full_frames]
+    orig_cropped_full = [f[y1:y2, x1:x2] for f in orig_full_frames]
+    full_h, full_w = orig_cropped_full[0].shape[:2]
 
-    # Convert every frame to true perceptual linear luminance discarding sepia/cast
+    # Fast grayscale preview strictly for full-frame shot detection (before stabilization so cuts never blur!)
+    full_det_gray = [
+        (cv2.cvtColor(f, cv2.COLOR_RGB2GRAY).astype(np.float32) / np.float32(255.0))
+        for f in orig_cropped_full
+    ]
+    shots = detect_shots_and_keyframes(
+        full_det_gray,
+        keyframe_interval=keyframe_interval,
+        scene_detect=scene_detect,
+    )
+    all_kf = sorted({k for sh in shots for k in sh.keyframe_indices})
+    hero_idx = shots[0].hero_frame if shots else 0
+
+    # Stage 1b: Full-frame shot-aware camera stabilization (computed BEFORE optional ROI crop!)
+    stab_mode = normalize_stabilization_mode(stabilization_mode)
+    if stab_mode != "off":
+        working_full_frames, _, stab_metrics = stabilize_video_frames(
+            frames_rgb=orig_cropped_full,
+            shots=shots,
+            fps=meta.fps,
+            mode=stab_mode,
+            cancel_event=cancel_event,
+        )
+    else:
+        working_full_frames = orig_cropped_full
+        from restorevideo.stabilize import StabilizationMetrics
+
+        stab_metrics = StabilizationMetrics(mode="off")
+
+    # Build full-frame VLM hero reference so cached scene_spec.json always sees the entire scene
+    hero_full_lin = srgb_to_linear(working_full_frames[hero_idx].astype(np.float32) / np.float32(255.0))
+    hero_full_gray = linear_to_srgb(
+        np.float32(0.2126) * hero_full_lin[..., 0]
+        + np.float32(0.7152) * hero_full_lin[..., 1]
+        + np.float32(0.0722) * hero_full_lin[..., 2]
+    )
+    hero_full_mastered, _, _ = master_luminance_for_gamut(hero_full_gray)
+    vlm_hero_padded_rgb, _ = build_zero_crop_dit_reference(hero_full_mastered, target_pixels=target_pixels)
+    vlm_hero_ref_path = work_dir / "hero_ref_padded_full.png"
+    cv2.imwrite(str(vlm_hero_ref_path), cv2.cvtColor(vlm_hero_padded_rgb, cv2.COLOR_RGB2BGR))
+
+    # Stage 1c: Optional Spatial ROI Crop for fast area previews
+    roi_dict: dict[str, float] | None = None
+    roi_box_list: list[int] | None = None
+    if roi is not None:
+        rx0, ry0, rx1, ry1 = compute_roi_pixel_box(full_w, full_h, roi)
+        roi_obj = roi if isinstance(roi, SpatialRoi) else SpatialRoi(**roi)
+        roi_dict = roi_obj.to_dict()
+        roi_box_list = [rx0, ry0, rx1, ry1]
+        working_frames = [f[ry0:ry1, rx0:rx1] for f in working_full_frames]
+        orig_compare_frames = [f[ry0:ry1, rx0:rx1] for f in orig_cropped_full]
+    else:
+        working_frames = working_full_frames
+        orig_compare_frames = orig_cropped_full
+
+    # Convert every working frame to true perceptual linear luminance discarding sepia/cast
     raw_gray_frames: list[np.ndarray] = []
-    for f in orig_cropped_frames:
+    for f in working_frames:
         if cancel_event is not None and cancel_event.is_set():
             raise JobCancelledError("Stage 1 abgebrochen.")
         rgb_lin = srgb_to_linear(f.astype(np.float32) / np.float32(255.0))
@@ -705,16 +831,7 @@ def run_stage1_video_prep(
         )
         raw_gray_frames.append(linear_to_srgb(lum_lin))
 
-    # Shot-cut detection & sharp anchor keyframe schedule
-    shots = detect_shots_and_keyframes(
-        raw_gray_frames,
-        keyframe_interval=keyframe_interval,
-        scene_detect=scene_detect,
-    )
-    all_kf = sorted({k for sh in shots for k in sh.keyframe_indices})
-    hero_idx = shots[0].hero_frame if shots else 0
-
-    color_state, residual_hints = classify_color_state(orig_cropped_frames[hero_idx])
+    color_state, residual_hints = classify_color_state(orig_cropped_full[hero_idx])
     blockiness, offset, halftone_score = measure_jpeg_and_halftone(raw_gray_frames[hero_idx])
 
     flicker_before = measure_temporal_flicker(raw_gray_frames, shots)
@@ -765,16 +882,17 @@ def run_stage1_video_prep(
         target_pixels=target_pixels,
     )
 
-    hero_ref_path = work_dir / "hero_ref_padded.png"
-    hero_clean_path = work_dir / "hero_L_clean_16bit.png"
-    hero_orig_path = work_dir / "hero_orig_cropped.png"
+    roi_sfx = f"_roi_{roi_box_list[0]}_{roi_box_list[1]}_{roi_box_list[2]}_{roi_box_list[3]}" if roi_box_list else ""
+    hero_ref_path = work_dir / f"hero_ref_padded{roi_sfx}.png"
+    hero_clean_path = work_dir / f"hero_L_clean_16bit{roi_sfx}.png"
+    hero_orig_path = work_dir / f"hero_orig_cropped{roi_sfx}.png"
 
     cv2.imwrite(str(hero_ref_path), cv2.cvtColor(hero_padded_rgb, cv2.COLOR_RGB2BGR))
     cv2.imwrite(
         str(hero_clean_path),
         np.clip(np.round(clean_gray_frames[hero_idx] * 65535.0), 0, 65535).astype(np.uint16),
     )
-    cv2.imwrite(str(hero_orig_path), cv2.cvtColor(orig_cropped_frames[hero_idx], cv2.COLOR_RGB2BGR))
+    cv2.imwrite(str(hero_orig_path), cv2.cvtColor(orig_compare_frames[hero_idx], cv2.COLOR_RGB2BGR))
 
     prep_res = VideoPrepResult(
         color_state=color_state,
@@ -795,5 +913,11 @@ def run_stage1_video_prep(
         hero_ref_padded_path=hero_ref_path,
         hero_clean_gray_path=hero_clean_path,
         hero_orig_cropped_path=hero_orig_path,
+        vlm_hero_ref_padded_path=vlm_hero_ref_path,
+        stabilization=stab_metrics.to_dict(),
+        roi=roi_dict,
+        roi_pixel_box=roi_box_list,
+        full_cropped_w=full_w,
+        full_cropped_h=full_h,
     )
-    return prep_res, orig_full_frames, orig_cropped_frames, clean_gray_frames, mastered_gray_frames
+    return prep_res, orig_full_frames, orig_compare_frames, clean_gray_frames, mastered_gray_frames

@@ -28,45 +28,48 @@ class StageTimingProfile:
     stage3_fibo2: float
     stage4_prop_per_frame: float
     stage4_critic: float
-    stage4b_upscale_per_frame: float
-    encode_per_frame: float
+    stage4b_upscale_per_frame: float  # RealESRGAN-x4plus per ~0.68 MP frame
+    stage4c_interp_per_frame: float = 0.06  # RIFE v4.6 per output frame at ~1x
+    encode_per_frame: float = 0.020
     overhead: float = 1.6
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
-# Empirical baseline for Windows 11 + NVIDIA RTX 3060 Ti (8 GB CUDA 12) + 6-core Ryzen
+# Empirical baseline for Windows 11 + NVIDIA RTX 3060 Ti (8 GB CUDA 12 / Vulkan) + 6-core Ryzen
 ANCHOR_CUDA_RTX_3060_TI = StageTimingProfile(
     profile_id="cuda_rtx_3060_ti",
     source="hardware_tier",
     samples_recorded=0,
-    stage1_prep_per_frame=0.025,
+    stage1_prep_per_frame=0.028,
     stage2_vlm=11.0,
     stage2b_pup=8.75,
     stage3_flux3=18.0,
     stage3_fibo2=11.6,
     stage4_prop_per_frame=0.065,
     stage4_critic=3.7,
-    stage4b_upscale_per_frame=0.62,
-    encode_per_frame=0.020,
+    stage4b_upscale_per_frame=2.85,
+    stage4c_interp_per_frame=0.055,
+    encode_per_frame=0.022,
     overhead=1.6,
 )
 
-# Empirical baseline for macOS Apple MacBook Air M4 (16 GB Unified Memory, Metal)
+# Empirical baseline for macOS Apple MacBook Air M4 (16 GB Unified Memory, Metal / MoltenVK)
 ANCHOR_METAL_M4_AIR = StageTimingProfile(
     profile_id="metal_m4_air",
     source="hardware_tier",
     samples_recorded=0,
-    stage1_prep_per_frame=0.022,
+    stage1_prep_per_frame=0.024,
     stage2_vlm=46.0,
     stage2b_pup=43.0,
     stage3_flux3=410.0,
     stage3_fibo2=210.0,
     stage4_prop_per_frame=0.060,
     stage4_critic=19.1,
-    stage4b_upscale_per_frame=7.5,
-    encode_per_frame=0.022,
+    stage4b_upscale_per_frame=5.2,
+    stage4c_interp_per_frame=0.14,
+    encode_per_frame=0.024,
     overhead=1.8,
 )
 
@@ -84,6 +87,7 @@ def _scale_profile(base: StageTimingProfile, gpu_scale: float, cpu_scale: float,
         stage4_prop_per_frame=round(base.stage4_prop_per_frame * cpu_scale, 4),
         stage4_critic=round(base.stage4_critic * gpu_scale, 2),
         stage4b_upscale_per_frame=round(base.stage4b_upscale_per_frame * gpu_scale, 3),
+        stage4c_interp_per_frame=round(base.stage4c_interp_per_frame * gpu_scale, 4),
         encode_per_frame=round(base.encode_per_frame * cpu_scale, 4),
         overhead=base.overhead,
     )
@@ -181,6 +185,33 @@ def estimate_effective_frames(
     return max(1, min(n, int(round(dur_trim * fps))))
 
 
+def _roi_area_fraction(settings: dict[str, Any]) -> float:
+    roi = settings.get("roi")
+    if not isinstance(roi, dict):
+        return 1.0
+    try:
+        rw = float(roi.get("w", 1.0))
+        rh = float(roi.get("h", 1.0))
+        return max(0.04, min(1.0, rw * rh))
+    except Exception:
+        return 1.0
+
+
+def _upscale_res_multiplier(upscale: str | None) -> float:
+    if not upscale or str(upscale).lower() in ("none", "1x", "off", ""):
+        return 1.0
+    m = str(upscale).lower()
+    if m == "2x":
+        return 2.0
+    if m == "1440p":
+        return 2.2
+    if m in ("2160p", "4k"):
+        return 3.2
+    if m == "4x":
+        return 4.0
+    return 2.0
+
+
 class TimingCalibrator:
     """Thread-safe self-calibrating stage duration tracker persisted per hardware signature."""
 
@@ -229,6 +260,7 @@ class TimingCalibrator:
                 stage4_prop_per_frame=float(entry.get("stage4_prop_per_frame", self._baseline.stage4_prop_per_frame)),
                 stage4_critic=float(entry.get("stage4_critic", self._baseline.stage4_critic)),
                 stage4b_upscale_per_frame=float(entry.get("stage4b_upscale_per_frame", self._baseline.stage4b_upscale_per_frame)),
+                stage4c_interp_per_frame=float(entry.get("stage4c_interp_per_frame", self._baseline.stage4c_interp_per_frame)),
                 encode_per_frame=float(entry.get("encode_per_frame", self._baseline.encode_per_frame)),
                 overhead=float(entry.get("overhead", self._baseline.overhead)),
             )
@@ -265,18 +297,13 @@ class TimingCalibrator:
         frame_count: int,
         keyframes_count: int,
         is_fresh_vlm: bool,
+        is_roi_preview: bool = False,
         alpha: float = 0.35,
     ) -> bool:
         p = self._profile
         b = self._baseline
         n_f = max(1, frame_count)
-        n_kf = max(1, keyframes_count)
         touched = False
-
-        s1 = float(st.get("stage1_prep_seconds") or 0.0)
-        if s1 > 0.05:
-            p.stage1_prep_per_frame = self._ema(p.stage1_prep_per_frame, s1 / n_f, alpha, b.stage1_prep_per_frame, 4)
-            touched = True
 
         if is_fresh_vlm:
             s2 = float((st.get("stage2_vlm") or {}).get("wall_seconds") or 0.0)
@@ -291,35 +318,42 @@ class TimingCalibrator:
                 p.stage2b_pup = self._ema(p.stage2b_pup, pup, alpha, b.stage2b_pup)
                 touched = True
 
-        dit_d = st.get("stage3_dit_avg_keyframe") or st.get("stage3_dit") or {}
-        if not dit_d.get("cached"):
-            dit_sec = float(dit_d.get("wall_seconds") or 0.0)
-            if dit_sec > 0.5:
-                if backend == "fibo2":
-                    p.stage3_fibo2 = self._ema(p.stage3_fibo2, dit_sec, alpha, b.stage3_fibo2)
-                else:
-                    p.stage3_flux3 = self._ema(p.stage3_flux3, dit_sec, alpha, b.stage3_flux3)
+        # Only calibrate full-frame per-frame timings from full renders so small ROI crops don't skew baseline
+        if not is_roi_preview:
+            s1 = float(st.get("stage1_prep_seconds") or 0.0)
+            if s1 > 0.05:
+                p.stage1_prep_per_frame = self._ema(p.stage1_prep_per_frame, s1 / n_f, alpha, b.stage1_prep_per_frame, 4)
                 touched = True
 
-        s4 = float(st.get("stage4_propagation_seconds") or 0.0)
-        if s4 > 0.05:
-            p.stage4_prop_per_frame = self._ema(p.stage4_prop_per_frame, s4 / n_f, alpha, b.stage4_prop_per_frame, 4)
-            touched = True
+            dit_d = st.get("stage3_dit_avg_keyframe") or st.get("stage3_dit") or {}
+            if not dit_d.get("cached"):
+                dit_sec = float(dit_d.get("wall_seconds") or 0.0)
+                if dit_sec > 0.5:
+                    if backend == "fibo2":
+                        p.stage3_fibo2 = self._ema(p.stage3_fibo2, dit_sec, alpha, b.stage3_fibo2)
+                    else:
+                        p.stage3_flux3 = self._ema(p.stage3_flux3, dit_sec, alpha, b.stage3_flux3)
+                    touched = True
 
-        crit = float((st.get("critic_vlm") or {}).get("wall_seconds") or 0.0)
-        if crit > 0.5:
-            p.stage4_critic = self._ema(p.stage4_critic, crit, alpha, b.stage4_critic)
-            touched = True
+            s4 = float(st.get("stage4_propagation_seconds") or 0.0)
+            if s4 > 0.05:
+                p.stage4_prop_per_frame = self._ema(p.stage4_prop_per_frame, s4 / n_f, alpha, b.stage4_prop_per_frame, 4)
+                touched = True
 
-        enc = float(st.get("stage5_encode_seconds") or 0.0)
-        if enc > 0.05:
-            p.encode_per_frame = self._ema(p.encode_per_frame, enc / n_f, alpha, b.encode_per_frame, 4)
-            touched = True
+            crit = float((st.get("critic_vlm") or {}).get("wall_seconds") or 0.0)
+            if crit > 0.5:
+                p.stage4_critic = self._ema(p.stage4_critic, crit, alpha, b.stage4_critic)
+                touched = True
 
-        sr_s = float(st.get("stage4b_upscale_2x_seconds") or 0.0)
-        if sr_s > 0.1:
-            p.stage4b_upscale_per_frame = self._ema(p.stage4b_upscale_per_frame, sr_s / n_f, alpha, b.stage4b_upscale_per_frame, 3)
-            touched = True
+            enc = float(st.get("stage5_encode_seconds") or 0.0)
+            if enc > 0.05:
+                p.encode_per_frame = self._ema(p.encode_per_frame, enc / n_f, alpha, b.encode_per_frame, 4)
+                touched = True
+
+            sr_s = float(st.get("stage4b_upscale_seconds") or st.get("stage4b_upscale_2x_seconds") or 0.0)
+            if sr_s > 0.3:
+                p.stage4b_upscale_per_frame = self._ema(p.stage4b_upscale_per_frame, sr_s / n_f, alpha, b.stage4b_upscale_per_frame, 3)
+                touched = True
 
         if touched:
             p.samples_recorded += 1
@@ -340,7 +374,8 @@ class TimingCalibrator:
                         for v in data.get("variants", []):
                             st = v.get("stage_timings_and_memory") or {}
                             b = str(v.get("backend", "flux3"))
-                            if self._ingest_stage_dict_locked(b, st, n_f, n_kf, is_fresh_vlm=True, alpha=0.30):
+                            is_roi = bool(v.get("roi"))
+                            if self._ingest_stage_dict_locked(b, st, n_f, n_kf, is_fresh_vlm=True, is_roi_preview=is_roi, alpha=0.30):
                                 any_seeded = True
                     except Exception:
                         continue
@@ -355,18 +390,73 @@ class TimingCalibrator:
             for idx, v in enumerate(report_dict.get("variants", [])):
                 st = v.get("stage_timings_and_memory") or {}
                 b = str(v.get("backend", "flux3"))
+                is_roi = bool(v.get("roi"))
                 if self._ingest_stage_dict_locked(
                     b,
                     st,
                     frame_count=n_f,
                     keyframes_count=n_kf,
                     is_fresh_vlm=(not had_cached_scene and idx == 0),
+                    is_roi_preview=is_roi,
                     alpha=0.35,
                 ):
                     changed = True
             if changed:
                 self._save_locked()
             return self._profile.to_dict()
+
+
+def _estimate_components(
+    profile: StageTimingProfile,
+    settings: dict[str, Any],
+    frame_count: int,
+    fps: float,
+    has_cached_scene_spec: bool,
+) -> dict[str, float]:
+    backend = str(settings.get("backend", "flux3"))
+    use_pup = bool(settings.get("use_pup", True)) and backend == "flux3"
+    upscale = settings.get("upscale")
+    has_sr = bool(upscale and str(upscale).lower() not in ("none", "1x", "off", ""))
+    stab = str(settings.get("stabilization", "off") or "off").lower()
+    has_stab = stab in ("low", "medium", "med", "high")
+    target_fps_raw = settings.get("target_fps")
+    target_fps = float(target_fps_raw) if target_fps_raw is not None else 0.0
+    has_interp = target_fps > fps + 0.25
+    is_preview = bool(settings.get("preview_mode")) or bool(settings.get("roi"))
+    kf_interval = int(settings.get("keyframe_interval", 24))
+
+    n_f = estimate_effective_frames(frame_count, fps, settings)
+    n_kf = estimate_keyframe_count(n_f, kf_interval)
+    area = _roi_area_fraction(settings)
+    res_mult = _upscale_res_multiplier(upscale)
+    out_frames = int(round(n_f * (target_fps / max(fps, 1.0)))) if has_interp else n_f
+
+    t_dit_one = (profile.stage3_fibo2 if backend == "fibo2" else profile.stage3_flux3) * (0.65 + 0.35 * math.sqrt(area))
+    t_s1 = n_f * (profile.stage1_prep_per_frame + (0.024 if has_stab else 0.0))
+    t_vlm = 0.0 if has_cached_scene_spec else profile.stage2_vlm
+    t_pup = profile.stage2b_pup if use_pup else 0.0
+    t_crit = 0.0 if is_preview else profile.stage4_critic
+    t_prop = n_f * profile.stage4_prop_per_frame * max(0.18, area)
+    t_sr = (n_f * profile.stage4b_upscale_per_frame * max(0.15, area)) if has_sr else 0.0
+    # RIFE cost scales roughly with output pixel area (res_mult^1.5 * roi_area)
+    t_interp = (out_frames * profile.stage4c_interp_per_frame * max(0.20, area) * (res_mult ** 1.35)) if has_interp else 0.0
+    t_enc = out_frames * profile.encode_per_frame * max(0.25, area) * (res_mult ** 1.1)
+
+    return {
+        "n_f": float(n_f),
+        "n_kf": float(n_kf),
+        "out_frames": float(out_frames),
+        "t_s1": t_s1,
+        "t_vlm": t_vlm,
+        "t_pup": t_pup,
+        "t_dit_one": t_dit_one,
+        "t_dit_total": n_kf * t_dit_one,
+        "t_crit": t_crit,
+        "t_prop": t_prop,
+        "t_sr": t_sr,
+        "t_interp": t_interp,
+        "t_enc": t_enc,
+    }
 
 
 def estimate_run_seconds(
@@ -377,24 +467,17 @@ def estimate_run_seconds(
     has_cached_scene_spec: bool = False,
 ) -> float:
     """Estimate total wall-clock seconds for restoring a video clip with given settings."""
-    backend = str(settings.get("backend", "flux3"))
-    use_pup = bool(settings.get("use_pup", True)) and backend == "flux3"
-    upscale_2x = settings.get("upscale") == "2x"
-    kf_interval = int(settings.get("keyframe_interval", 24))
-
-    n_f = estimate_effective_frames(frame_count, fps, settings)
-    n_kf = estimate_keyframe_count(n_f, kf_interval)
-    t_dit = profile.stage3_fibo2 if backend == "fibo2" else profile.stage3_flux3
-
+    c = _estimate_components(profile, settings, frame_count, fps, has_cached_scene_spec)
     t_total = (
-        n_f * profile.stage1_prep_per_frame
-        + (0.0 if has_cached_scene_spec else profile.stage2_vlm)
-        + (profile.stage2b_pup if use_pup else 0.0)
-        + n_kf * t_dit
-        + profile.stage4_critic
-        + n_f * profile.stage4_prop_per_frame
-        + (n_f * profile.stage4b_upscale_per_frame if upscale_2x else 0.0)
-        + n_f * profile.encode_per_frame
+        c["t_s1"]
+        + c["t_vlm"]
+        + c["t_pup"]
+        + c["t_dit_total"]
+        + c["t_crit"]
+        + c["t_prop"]
+        + c["t_sr"]
+        + c["t_interp"]
+        + c["t_enc"]
         + profile.overhead
     )
     return round(max(3.0, t_total), 1)
@@ -415,26 +498,18 @@ def estimate_remaining_live_seconds(
     now_t = now if now is not None else time.time()
     stage_elapsed = max(0.0, now_t - stage_started_at)
 
-    backend = str(settings.get("backend", "flux3"))
-    use_pup = bool(settings.get("use_pup", True)) and backend == "flux3"
-    upscale_2x = settings.get("upscale") == "2x"
-    kf_interval = int(settings.get("keyframe_interval", 24))
-
-    n_f = estimate_effective_frames(frame_count, fps, settings)
-    n_kf = estimate_keyframe_count(n_f, kf_interval)
-    t_dit = profile.stage3_fibo2 if backend == "fibo2" else profile.stage3_flux3
-    t_pup = profile.stage2b_pup if use_pup else 0.0
-    t_prop = n_f * profile.stage4_prop_per_frame
-    t_sr = n_f * profile.stage4b_upscale_per_frame if upscale_2x else 0.0
-    t_enc = n_f * profile.encode_per_frame
+    c = _estimate_components(profile, settings, frame_count, fps, has_cached_scene_spec)
+    n_kf = int(c["n_kf"])
+    t_dit = c["t_dit_one"]
+    tail_after_prop = c["t_sr"] + c["t_interp"] + c["t_enc"]
 
     if stage_code == "stage1_prep":
-        rem = max(0.5, n_f * profile.stage1_prep_per_frame - stage_elapsed) + (0.0 if has_cached_scene_spec else profile.stage2_vlm) + t_pup + n_kf * t_dit + profile.stage4_critic + t_prop + t_sr + t_enc
+        rem = max(0.5, c["t_s1"] - stage_elapsed) + c["t_vlm"] + c["t_pup"] + c["t_dit_total"] + c["t_crit"] + c["t_prop"] + tail_after_prop
     elif stage_code == "stage2_vlm":
-        vlm_rem = 0.0 if has_cached_scene_spec else max(1.0, profile.stage2_vlm - stage_elapsed)
-        rem = vlm_rem + t_pup + n_kf * t_dit + profile.stage4_critic + t_prop + t_sr + t_enc
+        vlm_rem = 0.0 if has_cached_scene_spec else max(1.0, c["t_vlm"] - stage_elapsed)
+        rem = vlm_rem + c["t_pup"] + c["t_dit_total"] + c["t_crit"] + c["t_prop"] + tail_after_prop
     elif stage_code == "stage2b_pup":
-        rem = max(1.0, t_pup - stage_elapsed) + n_kf * t_dit + profile.stage4_critic + t_prop + t_sr + t_enc
+        rem = max(1.0, c["t_pup"] - stage_elapsed) + c["t_dit_total"] + c["t_crit"] + c["t_prop"] + tail_after_prop
     elif stage_code == "stage3_dit":
         cur_kf = 1
         tot_kf = n_kf
@@ -451,26 +526,40 @@ def estimate_remaining_live_seconds(
             cur_kf_rem = max(0.4, (tot_s - cur_s) * sec_per_step + 0.7)
         else:
             cur_kf_rem = max(1.2, t_dit - (stage_elapsed % max(t_dit, 1.0)))
-        rem = cur_kf_rem + rem_kfs * t_dit + (profile.stage4_critic if cur_kf == 1 else 0.0) + t_prop + t_sr + t_enc
+        rem = cur_kf_rem + rem_kfs * t_dit + (c["t_crit"] if cur_kf == 1 else 0.0) + c["t_prop"] + tail_after_prop
     elif stage_code == "stage4_critic":
-        rem = max(0.8, profile.stage4_critic - stage_elapsed) + max(0, n_kf - 1) * t_dit + t_prop + t_sr + t_enc
+        rem = max(0.5, c["t_crit"] - stage_elapsed) + max(0, n_kf - 1) * t_dit + c["t_prop"] + tail_after_prop
     elif stage_code == "stage4_propagate":
         m_fr = re.search(r"Frame\s+(\d+)/(\d+)", message)
         if m_fr:
             cf, tf = int(m_fr.group(1)), max(1, int(m_fr.group(2)))
-            frac_left = max(0.0, 1.0 - cf / tf)
-            rem = frac_left * t_prop + t_sr + t_enc
+            rem = max(0.0, 1.0 - cf / tf) * c["t_prop"] + tail_after_prop
         else:
-            rem = max(0.5, t_prop - stage_elapsed) + t_sr + t_enc
+            rem = max(0.5, c["t_prop"] - stage_elapsed) + tail_after_prop
     elif stage_code == "stage4b_upscale":
         m_fr = re.search(r"Frame\s+(\d+)/(\d+)", message)
         if m_fr:
             cf, tf = int(m_fr.group(1)), max(1, int(m_fr.group(2)))
-            rem = max(0.5, (tf - cf) * profile.stage4b_upscale_per_frame) + t_enc
+            if cf >= 2 and stage_elapsed > 1.0:
+                rate = stage_elapsed / cf
+                rem = max(0.5, (tf - cf) * rate) + c["t_interp"] + c["t_enc"]
+            else:
+                rem = max(0.0, 1.0 - cf / tf) * c["t_sr"] + c["t_interp"] + c["t_enc"]
         else:
-            rem = max(0.5, t_sr - stage_elapsed) + t_enc
+            rem = max(0.5, c["t_sr"] - stage_elapsed) + c["t_interp"] + c["t_enc"]
+    elif stage_code == "stage4c_interpolate":
+        m_fr = re.search(r"Frame\s+(\d+)/(\d+)", message)
+        if m_fr:
+            cf, tf = int(m_fr.group(1)), max(1, int(m_fr.group(2)))
+            if cf >= 4 and stage_elapsed > 0.8:
+                rate = stage_elapsed / cf
+                rem = max(0.5, (tf - cf) * rate) + c["t_enc"]
+            else:
+                rem = max(0.0, 1.0 - cf / tf) * c["t_interp"] + c["t_enc"]
+        else:
+            rem = max(0.5, c["t_interp"] - stage_elapsed) + c["t_enc"]
     elif stage_code == "stage5_encode":
-        rem = max(0.5, t_enc - stage_elapsed)
+        rem = max(0.5, c["t_enc"] - stage_elapsed)
     elif stage_code == "completed":
         return 0.0
     else:

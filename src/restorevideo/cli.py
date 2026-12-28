@@ -42,7 +42,19 @@ def main(
     ],
     upscale: Annotated[
         str | None,
-        typer.Option("--upscale", "-u", help="Optional deterministic luminance upscale (`2x`)."),
+        typer.Option("--upscale", "-u", help="Optional GPU neural super-resolution (`2x`, `4x`, `1440p`, `2160p`/`4k`)."),
+    ] = None,
+    stabilize: Annotated[
+        str,
+        typer.Option("--stabilize", help="Shot-aware camera stabilization (`off`, `low`, `medium`, `high`)."),
+    ] = "off",
+    target_fps: Annotated[
+        float | None,
+        typer.Option("--fps", help="Target output frame rate via RIFE v4.6 / optical flow (e.g. `24`, `50`, `60`, `120`)."),
+    ] = None,
+    roi: Annotated[
+        str | None,
+        typer.Option("--roi", help="Optional normalized preview area `x,y,w,h` in [0..1] (e.g. `0.25,0.25,0.5,0.5`)."),
     ] = None,
     keep_border: Annotated[
         bool,
@@ -114,10 +126,19 @@ def main(
     ] = True,
 ) -> None:
     """Restore and colorize historical monochrome/faded videos with temporal OKLab L*-locking."""
-    if upscale is not None and upscale.lower() not in {"2x", "none"}:
-        raise typer.BadParameter("--upscale only supports `2x` (or omit for exact 1x native resolution).")
+    if upscale is not None and upscale.lower() not in {"2x", "4x", "1440p", "2160p", "4k", "none", "1x"}:
+        raise typer.BadParameter("--upscale supports `2x`, `4x`, `1440p`, `2160p` (`4k`), or `none`.")
+    if stabilize.lower() not in {"off", "low", "medium", "med", "high"}:
+        raise typer.BadParameter("--stabilize must be `off`, `low`, `medium`, or `high`.")
     if backend not in {"flux3", "fibo2"}:
         raise typer.BadParameter("--backend must be `flux3` or `fibo2`.")
+
+    roi_dict: dict[str, float] | None = None
+    if roi:
+        parts = [float(x.strip()) for x in roi.split(",")]
+        if len(parts) != 4:
+            raise typer.BadParameter("--roi must have 4 comma-separated floats `x,y,w,h` in [0..1].")
+        roi_dict = {"x": parts[0], "y": parts[1], "w": parts[2], "h": parts[3]}
 
     inputs = _collect_inputs(target)
     reports: list[VideoRestorationReport] = []
@@ -126,7 +147,7 @@ def main(
         rep = restore_single_video(
             input_path=vid_path,
             output_dir=output_dir,
-            upscale=None if (upscale and upscale.lower() == "none") else upscale,
+            upscale=None if (upscale and upscale.lower() in {"none", "1x"}) else upscale,
             keep_border=keep_border,
             preserve_audio=preserve_audio,
             backend=backend,
@@ -140,6 +161,10 @@ def main(
             deflicker=deflicker,
             temporal_denoise=temporal_denoise,
             deinterlace=deinterlace,
+            stabilization=stabilize,
+            target_fps=target_fps,
+            roi=roi_dict,
+            preview_mode=bool(roi_dict),
             trim_start=trim_start,
             trim_end=trim_end,
         )

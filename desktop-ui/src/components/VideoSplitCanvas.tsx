@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
+  Crop,
   Eye,
   GripVertical,
   Loader2,
@@ -19,6 +20,8 @@ import type {
   CompareSource,
   OutputVersion,
   RestorationJob,
+  SpatialRoi,
+  UpscaleMode,
   ViewMode,
 } from "../types";
 
@@ -36,6 +39,10 @@ interface VideoSplitCanvasProps {
   zoom: number | "fit";
   onZoomChange: (z: number | "fit") => void;
   previewRes: "1x" | "2x";
+  roi: SpatialRoi | null;
+  onChangeRoi: (next: SpatialRoi | null) => void;
+  onPlayheadChange?: (sec: number) => void;
+  upscaleTargetMode?: UpscaleMode;
   liveEtaText?: string;
   onDropFiles: (files: File[]) => void;
 }
@@ -66,6 +73,10 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
   zoom,
   onZoomChange,
   previewRes,
+  roi,
+  onChangeRoi,
+  onPlayheadChange,
+  upscaleTargetMode,
   liveEtaText,
   onDropFiles,
 }) => {
@@ -104,6 +115,14 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
     ox: 0,
     oy: 0,
   });
+
+  type RoiDragMode = "move" | "nw" | "ne" | "sw" | "se" | "n" | "s" | "w" | "e";
+  const [roiDrag, setRoiDrag] = useState<{
+    mode: RoiDragMode;
+    startX: number;
+    startY: number;
+    init: SpatialRoi;
+  } | null>(null);
 
   const cleanTakeTitle = (out: OutputVersion): string => {
     const custom = out.settings?.run_label?.trim();
@@ -158,8 +177,9 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
         compareVideoRef.current.currentTime = clamped;
       }
       setCurrentTime(clamped);
+      onPlayheadChange?.(clamped);
     },
-    [nominalDuration]
+    [nominalDuration, onPlayheadChange]
   );
 
   const togglePlay = useCallback(() => {
@@ -286,7 +306,47 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
 
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
-      if (draggingDivider && frameRef.current) {
+      if (roiDrag && frameRef.current) {
+        const rect = frameRef.current.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const dx = (e.clientX - roiDrag.startX) / rect.width;
+          const dy = (e.clientY - roiDrag.startY) / rect.height;
+          const minDim = 0.1;
+          const { x, y, w, h } = roiDrag.init;
+          let nx = x;
+          let ny = y;
+          let nw = w;
+          let nh = h;
+
+          if (roiDrag.mode === "move") {
+            nx = Math.max(0, Math.min(1 - w, x + dx));
+            ny = Math.max(0, Math.min(1 - h, y + dy));
+          } else {
+            if (roiDrag.mode.includes("w")) {
+              const clampedX = Math.max(0, Math.min(x + w - minDim, x + dx));
+              nw = x + w - clampedX;
+              nx = clampedX;
+            }
+            if (roiDrag.mode.includes("e")) {
+              nw = Math.max(minDim, Math.min(1 - x, w + dx));
+            }
+            if (roiDrag.mode.includes("n")) {
+              const clampedY = Math.max(0, Math.min(y + h - minDim, y + dy));
+              nh = y + h - clampedY;
+              ny = clampedY;
+            }
+            if (roiDrag.mode.includes("s")) {
+              nh = Math.max(minDim, Math.min(1 - y, h + dy));
+            }
+          }
+          onChangeRoi({
+            x: Number(nx.toFixed(4)),
+            y: Number(ny.toFixed(4)),
+            w: Number(nw.toFixed(4)),
+            h: Number(nh.toFixed(4)),
+          });
+        }
+      } else if (draggingDivider && frameRef.current) {
         const rect = frameRef.current.getBoundingClientRect();
         if (rect.width > 0) {
           const pct = ((e.clientX - rect.left) / rect.width) * 100;
@@ -302,6 +362,7 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
       }
     };
     const onUp = () => {
+      setRoiDrag(null);
       setDraggingDivider(false);
       setScrubbing(false);
       setPanning(false);
@@ -312,7 +373,7 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
-  }, [draggingDivider, scrubbing, panning, scrubFromClientX]);
+  }, [roiDrag, draggingDivider, scrubbing, panning, scrubFromClientX, onChangeRoi]);
 
   const computeFitScale = (iw: number, ih: number): number => {
     if (!iw || !ih) return 1;
@@ -435,10 +496,21 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
   const anchorIndices = selectedOutput?.keyframe_indices || [];
   const shotBoundaries = selectedOutput?.shot_boundaries || [];
 
+  const srcFullW = job.raw_width || job.width || 1280;
+  const srcFullH = job.raw_height || job.height || 720;
+  const roiPxW = roi ? Math.max(96, Math.round(roi.w * srcFullW)) : 0;
+  const roiPxH = roi ? Math.max(96, Math.round(roi.h * srcFullH)) : 0;
+  const showRoiOverlay =
+    Boolean(roi) &&
+    effectiveMode !== "diagnostic" &&
+    effectiveMode !== "side" &&
+    !selectedOutput?.is_preview;
+
   return (
     <div className="center-pane">
       {/* Dedicated Non-Overlapping Sub-Header Bar */}
       <div key="loupe-subbar" className="loupe-subbar no-pan">
+        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
         {isCompareMode ? (
           <div className="hud-cluster" ref={menuRef}>
             <span className="hud-key key-a">A</span>
@@ -530,6 +602,44 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
           </div>
         )}
 
+        {/* Interactive Selected-Area (ROI) Toggle for Fast Previews */}
+        <div className="hud-cluster">
+          <button
+            className="hud-trigger"
+            style={{
+              color: roi ? "var(--signal-amber)" : "var(--text-mid)",
+            }}
+            title={t("Select an area on the video to generate a fast preview")}
+            onClick={() => {
+              if (roi) {
+                onChangeRoi(null);
+              } else {
+                onChangeRoi({ x: 0.28, y: 0.28, w: 0.44, h: 0.44 });
+                if (viewMode === "diagnostic" || viewMode === "side") {
+                  onChangeViewMode(hasRestored ? "split" : "after");
+                }
+              }
+            }}
+          >
+            <Crop size={11} />
+            <span>
+              {roi
+                ? `${t("Area")} ${roiPxW}×${roiPxH}`
+                : t("Select Area")}
+            </span>
+          </button>
+          {roi && (
+            <button
+              className="hud-action"
+              title={t("Clear selected area")}
+              onClick={() => onChangeRoi(null)}
+            >
+              <X size={11} />
+            </button>
+          )}
+        </div>
+        </div>
+
         {selectedOutput && effectiveMode !== "luminance" && (
           <div className="hud-cluster">
             {isCompareMode && <span className="hud-key key-b">B</span>}
@@ -538,17 +648,22 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
                 V{selectedOutput.version_num} ·{" "}
                 {cleanTakeTitle(selectedOutput)}
               </span>
+              {selectedOutput.is_preview && (
+                <>
+                  <span className="hud-sep">·</span>
+                  <span className="mono" style={{ color: "var(--signal-amber)" }}>
+                    {t("PREVIEW")}
+                  </span>
+                </>
+              )}
               <span className="hud-sep">·</span>
               <span className="mono" style={{ color: "var(--text-mid)" }}>
-                {shortEngineName(selectedOutput.backend, outSettings?.quant)}
-              </span>
-              <span className="hud-sep">·</span>
-              <span className="mono" style={{ color: "var(--text-mid)" }}>
-                {cgVal.toFixed(2)}×
+                {selectedOutput.width || vidW}×{selectedOutput.height || vidH} ·{" "}
+                {Math.round(selectedOutput.fps || fps)}p
               </span>
               <span className="hud-sep">·</span>
               <span className="mono" style={{ color: "var(--text-lo)" }}>
-                #{selectedOutput.seed_used}
+                {cgVal.toFixed(2)}× · #{selectedOutput.seed_used}
               </span>
             </div>
             <button
@@ -718,6 +833,59 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
                   </div>
                 </>
               )}
+
+            {/* Draggable & 8-Handle Resizable Spatial ROI Preview Selector */}
+            {showRoiOverlay && roi && (
+              <div
+                className="roi-box no-pan"
+                style={{
+                  left: `${roi.x * 100}%`,
+                  top: `${roi.y * 100}%`,
+                  width: `${roi.w * 100}%`,
+                  height: `${roi.h * 100}%`,
+                }}
+                onMouseDown={(e) => {
+                  e.stopPropagation();
+                  setRoiDrag({
+                    mode: "move",
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    init: { ...roi },
+                  });
+                }}
+              >
+                <div className="roi-box-badge">
+                  <span>
+                    {t("ROI")} · {roiPxW}×{roiPxH} px
+                  </span>
+                  {upscaleTargetMode && (
+                    <span>
+                      →{" "}
+                      {upscaleTargetMode === "2160p"
+                        ? "4K"
+                        : upscaleTargetMode.toUpperCase()}
+                    </span>
+                  )}
+                </div>
+                {(["nw", "ne", "sw", "se", "n", "s", "w", "e"] as const).map(
+                  (handle) => (
+                    <div
+                      key={handle}
+                      className={`roi-handle ${handle}`}
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        setRoiDrag({
+                          mode: handle,
+                          startX: e.clientX,
+                          startY: e.clientY,
+                          init: { ...roi },
+                        });
+                      }}
+                    />
+                  )
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -872,6 +1040,17 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
             const isA = compareSource === out.output_id && !isB;
             const thumb = resolveMediaUrl(out.poster_1x_url || job.poster_url);
             const cg = out.settings?.chroma_gain ?? 1.1;
+            const upTag = out.upscale_mode
+              ? out.upscale_mode === "2160p"
+                ? "4K"
+                : out.upscale_mode.toUpperCase()
+              : "";
+            const fpsTag = out.target_fps
+              ? `${Math.round(out.fps || out.target_fps)}p`
+              : "";
+            const specSummary =
+              [upTag, fpsTag].filter(Boolean).join("·") ||
+              `${cg.toFixed(2)}×`;
 
             return (
               <div
@@ -885,6 +1064,9 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
                   {thumb && <img src={thumb} alt={out.label} />}
                   {isB && <span className="take-slot-tag tag-b">B</span>}
                   {isA && <span className="take-slot-tag tag-a">A</span>}
+                  {out.is_preview && (
+                    <span className="take-slot-tag tag-prev">ROI</span>
+                  )}
 
                   <div className="take-hover-tools">
                     {!isB && (
@@ -922,7 +1104,7 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
                   >
                     V{out.version_num} · {cleanTakeTitle(out)}
                   </span>
-                  <span className="take-caption-spec">{cg.toFixed(2)}×</span>
+                  <span className="take-caption-spec">{specSummary}</span>
                 </div>
               </div>
             );

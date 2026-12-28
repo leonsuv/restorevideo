@@ -94,8 +94,9 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({
                 className="mono"
                 style={{ fontSize: 10.5, color: "var(--text-lo)" }}
               >
-                FFmpeg: {system?.ffmpeg_ready ? "OK" : t("MISSING")} ·{" "}
-                {t("Isolated subprocesses")}
+                FFmpeg: {system?.ffmpeg_ready ? "OK" : t("MISSING")} · 4× SR:{" "}
+                {system?.realesrgan_ready ? "OK" : t("MISSING")} · RIFE:{" "}
+                {system?.rife_ready ? "OK" : "CPU"}
               </span>
             </div>
 
@@ -203,10 +204,10 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({
                     >
                       {pack.id === "quality"
                         ? t(
-                            "FLUX.3 Image Klein Q6_K + 9B Prompt Upsampler + Scene AI + 2× Upscaler"
+                            "FLUX.3 Image Klein Q6_K + 9B Prompt Upsampler + Scene AI + 4× GPU Upscaler"
                           )
                         : t(
-                            "4-Step Turbo Colorization + Scene AI + 2× Upscaler (~2× faster)"
+                            "4-Step Turbo Colorization + Scene AI + 4× GPU Upscaler (~2× faster)"
                           )}
                     </div>
                   </div>

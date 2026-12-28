@@ -21,7 +21,7 @@ from restorevideo.color_math import (
     srgb_to_linear,
     srgb_u8_to_oklab,
 )
-from restorevideo.models import JobCancelledError, ensure_model, resolve_sd_cli, run_timed_subprocess
+from restorevideo.models import JobCancelledError
 from restorevideo.prep import ShotSegment
 
 
@@ -543,66 +543,20 @@ def upscale_2x_luminance_frame_and_fuse(
     b_1x: np.ndarray,
     work_dir: Path,
     frame_tag: str = "f0",
-    grain_preserve: float = 0.25,
+    grain_preserve: float = 0.14,
     cancel_event: threading.Event | None = None,
 ) -> tuple[np.ndarray, dict[str, float]]:
-    """Deterministically 2x upscale a single frame's L_mastered via sd-cli ESRGAN (+25% original grain) and fuse OKLab."""
-    work_dir = work_dir.resolve()
-    work_dir.mkdir(parents=True, exist_ok=True)
-    sd_cli = resolve_sd_cli()
-    esrgan_model = ensure_model("realesrgan_x2")
+    """Legacy single-frame 2x upscale helper redirected to the verified RealESRGAN-x4plus GPU batch engine."""
+    from restorevideo.upscale import upscale_video_frames_batch
 
-    h, w = mastered_gray_f32.shape
-    target_w, target_h = w * 2, h * 2
-
-    in_path = (work_dir / f"L_sr_in_{frame_tag}.png").resolve()
-    out_path = (work_dir / f"L_sr_out_{frame_tag}.png").resolve()
-    u8_gray = np.clip(np.round(mastered_gray_f32 * 255.0), 0, 255).astype(np.uint8)
-    cv2.imwrite(str(in_path), np.stack([u8_gray, u8_gray, u8_gray], axis=-1))
-
-    cmd = [
-        str(sd_cli),
-        "-M",
-        "upscale",
-        "--upscale-model",
-        str(esrgan_model),
-        "-i",
-        str(in_path),
-        "-o",
-        str(out_path),
-    ]
-    proc, stats = run_timed_subprocess(cmd, cwd=work_dir, timeout=180, cancel_event=cancel_event)
-    if proc.returncode != 0 or not out_path.is_file():
-        raise RuntimeError(f"sd-cli 2x upscale failed (rc={proc.returncode}):\n{proc.stderr[-1200:]}")
-
-    sr_bgr = cv2.imread(str(out_path), cv2.IMREAD_GRAYSCALE)
-    if sr_bgr is None:
-        raise RuntimeError(f"Failed to read upscaled luminance: {out_path}")
-
-    # Clean temporary frame PNGs immediately so disk usage stays tiny during long clips
-    for tmp_p in (in_path, out_path):
-        try:
-            tmp_p.unlink()
-        except OSError:
-            pass
-
-    sr_f32 = sr_bgr.astype(np.float32) / 255.0
-    if (sr_f32.shape[1], sr_f32.shape[0]) != (target_w, target_h):
-        sr_f32 = cv2.resize(sr_f32, (target_w, target_h), interpolation=cv2.INTER_AREA)
-
-    bicubic_2x = cv2.resize(mastered_gray_f32, (target_w, target_h), interpolation=cv2.INTER_CUBIC)
-    orig_grain = bicubic_2x - cv2.GaussianBlur(bicubic_2x, (0, 0), 1.3)
-    L_2x_srgb = np.clip(
-        np.float32(0.82) * sr_f32 + np.float32(0.18) * bicubic_2x + np.float32(grain_preserve) * orig_grain,
-        0.0,
-        1.0,
-    ).astype(np.float32)
-
-    L_2x_ok = gray_srgb_to_oklab_L(L_2x_srgb)
-    a_2x_raw = cv2.resize(a_1x, (target_w, target_h), interpolation=cv2.INTER_CUBIC)
-    b_2x_raw = cv2.resize(b_1x, (target_w, target_h), interpolation=cv2.INTER_CUBIC)
-
-    a_2x, b_2x = guided_filter_chroma(guide_L=L_2x_ok, a_src=a_2x_raw, b_src=b_2x_raw, radius=6, eps=1e-4)
-    srgb_2x, _, _, _ = gamut_map_oklab_to_srgb(L_2x_ok, a_2x, b_2x)
-    rgb_2x_u8 = np.clip(np.round(srgb_2x * 255.0), 0, 255).astype(np.uint8)
-    return rgb_2x_u8, stats
+    L_1x_ok = gray_srgb_to_oklab_L(mastered_gray_f32)
+    srgb_1x, _, _, _ = gamut_map_oklab_to_srgb(L_1x_ok, a_1x, b_1x)
+    rgb_1x = np.clip(np.round(srgb_1x * 255.0), 0, 255).astype(np.uint8)
+    frames_2x, metrics = upscale_video_frames_batch(
+        frames_rgb=[rgb_1x],
+        mode="2x",
+        work_dir=work_dir / f"single_{frame_tag}",
+        grain_preserve=grain_preserve,
+        cancel_event=cancel_event,
+    )
+    return frames_2x[0], {"wall_seconds": metrics.wall_seconds, "sharpness_gain": metrics.sharpness_gain_vs_bicubic}

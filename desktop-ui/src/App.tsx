@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ChevronDown,
   ChevronUp,
+  Crop,
   Dices,
+  Eye,
   FolderOpen,
   Globe,
   Loader2,
@@ -34,8 +36,11 @@ import type {
   OutputVersion,
   RestorationJob,
   SceneSpec,
+  SpatialRoi,
+  StabilizationMode,
   StageTimingProfile,
   SystemInfo,
+  UpscaleMode,
   ViewMode,
 } from "./types";
 
@@ -43,6 +48,10 @@ const DEFAULT_SETTINGS: JobSettings = {
   backend: "flux3",
   quant: "q6",
   upscale: null,
+  stabilization: "off",
+  target_fps: null,
+  roi: null,
+  preview_mode: false,
   keep_border: false,
   preserve_audio: true,
   use_pup: true,
@@ -60,6 +69,38 @@ const DEFAULT_SETTINGS: JobSettings = {
   max_retries: 2,
   run_label: "",
 };
+
+const TARGET_FPS_OPTIONS: (number | null)[] = [null, 24, 30, 50, 60, 120];
+const UPSCALE_OPTIONS: { label: string; val: UpscaleMode }[] = [
+  { label: "1×", val: null },
+  { label: "2×", val: "2x" },
+  { label: "4×", val: "4x" },
+  { label: "1440p", val: "1440p" },
+  { label: "4K", val: "2160p" },
+];
+const STAB_OPTIONS: { label: string; val: StabilizationMode }[] = [
+  { label: "Off", val: "off" },
+  { label: "Low", val: "low" },
+  { label: "Med", val: "medium" },
+  { label: "High", val: "high" },
+];
+
+function computePreviewTargetDims(
+  srcW: number,
+  srcH: number,
+  mode: UpscaleMode
+): { w: number; h: number } {
+  if (!mode || !srcW || !srcH) return { w: srcW, h: srcH };
+  let scale = 1;
+  if (mode === "2x") scale = 2;
+  else if (mode === "4x") scale = 4;
+  else if (mode === "1440p") scale = Math.max(1, 1440 / srcH);
+  else if (mode === "2160p") scale = Math.max(1, 2160 / srcH);
+  scale = Math.min(4, scale);
+  const w = Math.round(srcW * scale);
+  const h = Math.round(srcH * scale);
+  return { w: w + (w % 2), h: h + (h % 2) };
+}
 
 const ALBEDO_KEYWORD_RE =
   /\b(black|afro|african|ebony|espresso|mahogany|dark[- ]brown|deep[- ]brown|dark[- ]skin|charcoal|jet[- ]black|midnight|deep[- ]navy|snow[- ]white|pure[- ]white|bright[- ]white|platinum|blonde|schwarz|dunkel)\b/i;
@@ -101,39 +142,83 @@ function estimateKeyframes(frameCount: number, interval: number): number {
 function estimateSettingsSeconds(
   prof: StageTimingProfile | null | undefined,
   cfg: JobSettings,
-  job: RestorationJob | null
+  job: RestorationJob | null,
+  overrideOpts?: { roi?: SpatialRoi | null; previewSec?: number | null }
 ): number | null {
   if (!prof) return null;
   const totalF = job?.frame_count || 48;
   const fps = job?.fps || 24;
   let effFrames = totalF;
-  const s0 = Math.max(0, cfg.trim_start || 0);
-  const s1 = cfg.trim_end;
-  if (s1 !== null && s1 > s0 + 0.05) {
-    effFrames = Math.max(1, Math.min(totalF, Math.round((s1 - s0) * fps)));
-  } else if (s0 > 0) {
-    const dur = totalF / Math.max(fps, 1);
-    effFrames = Math.max(
-      1,
-      Math.min(totalF, Math.round(Math.max(0.1, dur - s0) * fps))
-    );
+  if (overrideOpts?.previewSec && overrideOpts.previewSec > 0) {
+    const dur = job?.duration_sec || totalF / Math.max(fps, 1);
+    const sliceDur = Math.min(dur, overrideOpts.previewSec);
+    effFrames = Math.max(2, Math.min(totalF, Math.round(sliceDur * fps)));
+  } else {
+    const s0 = Math.max(0, cfg.trim_start || 0);
+    const s1 = cfg.trim_end;
+    if (s1 !== null && s1 > s0 + 0.05) {
+      effFrames = Math.max(1, Math.min(totalF, Math.round((s1 - s0) * fps)));
+    } else if (s0 > 0) {
+      const dur = totalF / Math.max(fps, 1);
+      effFrames = Math.max(
+        1,
+        Math.min(totalF, Math.round(Math.max(0.1, dur - s0) * fps))
+      );
+    }
   }
+
+  const activeRoi =
+    overrideOpts && overrideOpts.roi !== undefined ? overrideOpts.roi : cfg.roi;
+  const isPrev = Boolean(overrideOpts?.previewSec || activeRoi || cfg.preview_mode);
+  const area = activeRoi
+    ? Math.max(0.04, Math.min(1, activeRoi.w * activeRoi.h))
+    : 1;
   const nKf = estimateKeyframes(effFrames, cfg.keyframe_interval);
   const usePup = cfg.backend === "flux3" && Boolean(cfg.use_pup);
-  const up2x = cfg.upscale === "2x";
+  const hasSr = Boolean(cfg.upscale);
+  const hasStab = cfg.stabilization && cfg.stabilization !== "off";
+  const tgtFps = cfg.target_fps || 0;
+  const hasInterp = tgtFps > fps + 0.25;
+  const outFrames = hasInterp
+    ? Math.max(effFrames, Math.round(effFrames * (tgtFps / Math.max(fps, 1))))
+    : effFrames;
+  const resMult = !cfg.upscale
+    ? 1
+    : cfg.upscale === "2x"
+    ? 2
+    : cfg.upscale === "1440p"
+    ? 2.2
+    : cfg.upscale === "2160p"
+    ? 3.2
+    : 4;
+
   const hasCached = Boolean(job?.scene_spec);
-  const tDit = cfg.backend === "fibo2" ? prof.stage3_fibo2 : prof.stage3_flux3;
+  const tDit =
+    (cfg.backend === "fibo2" ? prof.stage3_fibo2 : prof.stage3_flux3) *
+    (0.65 + 0.35 * Math.sqrt(area));
+  const interpRate = prof.stage4c_interp_per_frame ?? 0.06;
 
   return Math.max(
     3,
-    effFrames * prof.stage1_prep_per_frame +
+    effFrames * (prof.stage1_prep_per_frame + (hasStab ? 0.024 : 0)) +
       (hasCached ? 0 : prof.stage2_vlm) +
       (usePup ? prof.stage2b_pup : 0) +
       nKf * tDit +
-      prof.stage4_critic +
-      effFrames * prof.stage4_prop_per_frame +
-      (up2x ? effFrames * prof.stage4b_upscale_per_frame : 0) +
-      effFrames * prof.encode_per_frame +
+      (isPrev ? 0 : prof.stage4_critic) +
+      effFrames * prof.stage4_prop_per_frame * Math.max(0.18, area) +
+      (hasSr
+        ? effFrames * prof.stage4b_upscale_per_frame * Math.max(0.15, area)
+        : 0) +
+      (hasInterp
+        ? outFrames *
+          interpRate *
+          Math.max(0.2, area) *
+          Math.pow(resMult, 1.35)
+        : 0) +
+      outFrames *
+        prof.encode_per_frame *
+        Math.max(0.25, area) *
+        Math.pow(resMult, 1.1) +
       (prof.overhead ?? 1.6)
   );
 }
@@ -241,6 +326,8 @@ export const App: React.FC = () => {
   const [zoom, setZoom] = useState<number | "fit">("fit");
   const [settings, setSettings] = useState<JobSettings>(DEFAULT_SETTINGS);
   const [autoSeed, setAutoSeed] = useState<boolean>(true);
+  const [activeRoi, setActiveRoi] = useState<SpatialRoi | null>(null);
+  const [playheadSec, setPlayheadSec] = useState<number>(0);
   const [modelModalOpen, setModelModalOpen] = useState<boolean>(false);
   const [zonesOpen, setZonesOpen] = useState<boolean>(false);
   const [editedSpec, setEditedSpec] = useState<SceneSpec | null>(null);
@@ -456,7 +543,15 @@ export const App: React.FC = () => {
       if (switchedJob) {
         setPreRefineSpec(null);
         setZoneDirective("");
-        setSettings((s) => ({ ...s, trim_start: 0, trim_end: null }));
+        setActiveRoi(null);
+        setPlayheadSec(0);
+        setSettings((s) => ({
+          ...s,
+          trim_start: 0,
+          trim_end: null,
+          roi: null,
+          preview_mode: false,
+        }));
       }
     }
     if (selectedOutput && !selectedOutput.output_2x_url && previewRes === "2x") {
@@ -541,6 +636,23 @@ export const App: React.FC = () => {
     if (Boolean(settings.keep_border) !== Boolean(base.keep_border)) {
       diffs.push(settings.keep_border ? t("With Border") : t("No Border"));
     }
+    if ((settings.upscale || null) !== (base.upscale || null)) {
+      diffs.push(
+        settings.upscale
+          ? settings.upscale === "2160p"
+            ? "4K"
+            : settings.upscale.toUpperCase()
+          : "1×"
+      );
+    }
+    if ((settings.stabilization || "off") !== (base.stabilization || "off")) {
+      diffs.push(`Stab: ${settings.stabilization}`);
+    }
+    if ((settings.target_fps || null) !== (base.target_fps || null)) {
+      diffs.push(
+        settings.target_fps ? `${settings.target_fps} fps` : t("Orig")
+      );
+    }
     if (hasZoneEdits) {
       const cnt = modifiedZoneIndices.size;
       diffs.push(
@@ -576,6 +688,10 @@ export const App: React.FC = () => {
           o.seed_used === settings.seed &&
           Math.abs((s.chroma_gain ?? 1.1) - settings.chroma_gain) < 0.03 &&
           (s.keyframe_interval ?? 24) === settings.keyframe_interval &&
+          (s.upscale || null) === (settings.upscale || null) &&
+          (s.stabilization || "off") === (settings.stabilization || "off") &&
+          (s.target_fps || null) === (settings.target_fps || null) &&
+          !o.is_preview &&
           Boolean(s.deflicker ?? true) === Boolean(settings.deflicker) &&
           (settings.backend !== "flux3" ||
             Boolean(s.use_pup ?? true) === Boolean(settings.use_pup)) &&
@@ -595,10 +711,55 @@ export const App: React.FC = () => {
     }
     return {
       ...settings,
+      roi: null,
+      preview_mode: false,
       seed: chosenSeed,
       allow_albedo_shift: effectiveAlbedoShift,
       force_refresh: Boolean(duplicateExistingVersion) || settings.force_refresh,
     };
+  };
+
+  const handleGeneratePreview = async () => {
+    if (!selectedJob) return;
+    if (!activePackReady) {
+      setModelModalOpen(true);
+      return;
+    }
+    const dur = Math.max(0.5, selectedJob.duration_sec || 3);
+    const previewWin = Math.min(dur, 1.5);
+    const center = Math.max(0, Math.min(dur, playheadSec));
+    let pStart = Math.max(0, center - previewWin * 0.5);
+    let pEnd = Math.min(dur, pStart + previewWin);
+    if (pEnd - pStart < previewWin) {
+      pStart = Math.max(0, pEnd - previewWin);
+    }
+
+    const baseCfg = buildRunSettings();
+    const prevCfg: JobSettings = {
+      ...baseCfg,
+      roi: activeRoi,
+      preview_mode: true,
+      trim_start: Number(pStart.toFixed(2)),
+      trim_end: Number(pEnd.toFixed(2)),
+      max_retries: 1,
+    };
+
+    try {
+      if (hasZoneEdits && editedSpec) {
+        const res = await api.recolorJob(selectedJob.id, editedSpec, prevCfg);
+        applyIncomingJobs(res.jobs);
+      } else {
+        const res = await api.startJobs([selectedJob.id], prevCfg);
+        applyIncomingJobs(res.jobs);
+      }
+      setSettings((s) => ({ ...s, run_label: "" }));
+    } catch (err) {
+      const e = err as Error & { code?: string };
+      if (e.code === "MODELS_MISSING" || e.code === "RUNTIMES_MISSING") {
+        setModelModalOpen(true);
+      }
+      showToast(e.message);
+    }
   };
 
   const handleUploadFiles = async (files: File[]) => {
@@ -739,7 +900,13 @@ export const App: React.FC = () => {
         | "flux3"
         | "fibo2",
       quant: (s?.quant || "q6") as "q6" | "q4",
-      upscale: out.output_2x_url ? "2x" : s?.upscale ?? null,
+      upscale: (out.upscale_mode ?? s?.upscale ?? null) as UpscaleMode,
+      stabilization: (out.stabilization_mode ??
+        s?.stabilization ??
+        "off") as StabilizationMode,
+      target_fps: out.target_fps ?? s?.target_fps ?? null,
+      roi: null,
+      preview_mode: false,
       keep_border: Boolean(s?.keep_border),
       preserve_audio: s?.preserve_audio ?? true,
       use_pup: s?.use_pup ?? true,
@@ -750,12 +917,15 @@ export const App: React.FC = () => {
       deflicker: s?.deflicker ?? true,
       temporal_denoise: s?.temporal_denoise ?? true,
       deinterlace: Boolean(s?.deinterlace),
-      trim_start: s?.trim_start ?? 0,
-      trim_end: s?.trim_end ?? null,
+      trim_start: out.is_preview ? 0 : s?.trim_start ?? 0,
+      trim_end: out.is_preview ? null : s?.trim_end ?? null,
       force_refresh: false,
       max_retries: s?.max_retries ?? 2,
       run_label: "",
     });
+    if (out.roi) {
+      setActiveRoi(out.roi);
+    }
     if (out.scene_spec) {
       setEditedSpec(JSON.parse(JSON.stringify(out.scene_spec)));
     }
@@ -795,6 +965,15 @@ export const App: React.FC = () => {
   const estimatedRunSec = useMemo(
     () => estimateSettingsSeconds(timingProfile, settings, selectedJob),
     [timingProfile, settings, selectedJob]
+  );
+
+  const estimatedPreviewSec = useMemo(
+    () =>
+      estimateSettingsSeconds(timingProfile, settings, selectedJob, {
+        roi: activeRoi,
+        previewSec: 1.5,
+      }),
+    [timingProfile, settings, selectedJob, activeRoi]
   );
 
   const selectedLiveEtaSec = useMemo(
@@ -905,23 +1084,6 @@ export const App: React.FC = () => {
           </div>
 
           <div className="toolbar-right">
-            {selectedOutput?.output_2x_url && (
-              <div className="seg-track mono">
-                <button
-                  className={`seg-item ${previewRes === "1x" ? "active" : ""}`}
-                  onClick={() => setPreviewRes("1x")}
-                >
-                  1×
-                </button>
-                <button
-                  className={`seg-item ${previewRes === "2x" ? "active" : ""}`}
-                  onClick={() => setPreviewRes("2x")}
-                >
-                  2× SR
-                </button>
-              </div>
-            )}
-
             <div className="seg-track mono">
               {(["fit", 1, 2, 3] as const).map((z) => (
                 <button
@@ -1181,6 +1343,10 @@ export const App: React.FC = () => {
             zoom={zoom}
             onZoomChange={setZoom}
             previewRes={previewRes}
+            roi={activeRoi}
+            onChangeRoi={setActiveRoi}
+            onPlayheadChange={setPlayheadSec}
+            upscaleTargetMode={settings.upscale}
             liveEtaText={
               selectedLiveEtaSec ? formatShortDuration(selectedLiveEtaSec) : ""
             }
@@ -1444,6 +1610,37 @@ export const App: React.FC = () => {
                   </div>
                 </div>
 
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 5,
+                  }}
+                >
+                  <span className="param-name" style={{ fontSize: 11 }}>
+                    {t("Video Stabilization")}
+                  </span>
+                  <div className="seg-track full cols-4">
+                    {STAB_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.val}
+                        className={`seg-item ${
+                          settings.stabilization === opt.val ? "active" : ""
+                        }`}
+                        style={{ padding: "0 4px", fontSize: 10.5 }}
+                        onClick={() =>
+                          setSettings((s) => ({
+                            ...s,
+                            stabilization: opt.val,
+                          }))
+                        }
+                      >
+                        {t(opt.label)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="param-row">
                   <span className="param-name">{t("Temporal Deflicker")}</span>
                   <button
@@ -1555,6 +1752,112 @@ export const App: React.FC = () => {
                 )}
               </div>
 
+              {/* Section 3b: Super-Resolution (2x / 4x / 1440p / 4K) & Frame Generation (24–120 fps) */}
+              <div className="insp-section">
+                <div className="insp-head">
+                  <span className="insp-label">{t("Upscaling & Frame Gen")}</span>
+                  {selectedJob && (
+                    <span className="insp-value">
+                      {(() => {
+                        const dims = computePreviewTargetDims(
+                          selectedJob.raw_width || selectedJob.width || 960,
+                          selectedJob.raw_height || selectedJob.height || 720,
+                          settings.upscale
+                        );
+                        const outF =
+                          settings.target_fps &&
+                          settings.target_fps > (selectedJob.fps || 24) + 0.25
+                            ? settings.target_fps
+                            : Math.round(selectedJob.fps || 24);
+                        return `${dims.w}×${dims.h} · ${outF}p`;
+                      })()}
+                    </span>
+                  )}
+                </div>
+
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 5,
+                  }}
+                >
+                  <span className="param-name" style={{ fontSize: 11 }}>
+                    {t("Super-Resolution (RealESRGAN 4×)")}
+                  </span>
+                  <div className="seg-track full cols-5 mono">
+                    {UPSCALE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.label}
+                        className={`seg-item ${
+                          settings.upscale === opt.val ? "active" : ""
+                        }`}
+                        style={{ padding: "0 3px", fontSize: 10.5 }}
+                        onClick={() =>
+                          setSettings((s) => ({ ...s, upscale: opt.val }))
+                        }
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  {settings.upscale && system && !system.realesrgan_ready && (
+                    <button
+                      type="button"
+                      className="roi-hint-link"
+                      onClick={() => setModelModalOpen(true)}
+                    >
+                      {t("Install RealESRGAN 4× in Models to enable upscaling")}
+                    </button>
+                  )}
+                </div>
+
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 5,
+                  }}
+                >
+                  <div className="insp-head">
+                    <span className="param-name" style={{ fontSize: 11 }}>
+                      {t("Frame Generation (Target FPS)")}
+                    </span>
+                    <span
+                      className="mono"
+                      style={{ fontSize: 10, color: "var(--text-lo)" }}
+                    >
+                      {system?.rife_ready ? "RIFE v4.6" : "Optical Flow"}
+                    </span>
+                  </div>
+                  <div className="seg-track full cols-6 mono">
+                    {TARGET_FPS_OPTIONS.map((fpsVal) => {
+                      const srcFps = selectedJob?.fps || 24;
+                      const isDisabled =
+                        fpsVal !== null && fpsVal <= srcFps + 0.25;
+                      const isActive =
+                        fpsVal === null
+                          ? settings.target_fps === null ||
+                            settings.target_fps <= srcFps + 0.25
+                          : settings.target_fps === fpsVal;
+                      return (
+                        <button
+                          key={fpsVal === null ? "orig" : String(fpsVal)}
+                          disabled={isDisabled}
+                          className={`seg-item ${isActive ? "active" : ""}`}
+                          style={{ padding: "0 2px", fontSize: 10 }}
+                          onClick={() =>
+                            setSettings((s) => ({ ...s, target_fps: fpsVal }))
+                          }
+                        >
+                          {fpsVal === null ? t("Orig") : String(fpsVal)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
               {/* Section 4: Seed & Geometry */}
               <div className="insp-section">
                 <div className="insp-head">
@@ -1604,21 +1907,6 @@ export const App: React.FC = () => {
                   >
                     <Dices size={13} />
                   </button>
-                </div>
-
-                <div className="param-row">
-                  <span className="param-name">{t("2× Super-Resolution")}</span>
-                  <button
-                    className={`toggle ${
-                      settings.upscale === "2x" ? "on" : ""
-                    }`}
-                    onClick={() =>
-                      setSettings((s) => ({
-                        ...s,
-                        upscale: s.upscale === "2x" ? null : "2x",
-                      }))
-                    }
-                  />
                 </div>
 
                 <div className="param-row">
@@ -2068,22 +2356,32 @@ export const App: React.FC = () => {
                     </div>
                     <div className="telemetry-cell">
                       <span className="telemetry-k">
-                        {t("Flow Drift (p95)")}
+                        {t("Resolution & FPS")}
                       </span>
                       <span className="telemetry-v">
-                        {selectedOutput.fusion_metrics.flow_p95_raw_px.toFixed(
-                          2
-                        )}{" "}
-                        px
+                        {selectedOutput.width || selectedJob?.width}×
+                        {selectedOutput.height || selectedJob?.height} ·{" "}
+                        {Math.round(selectedOutput.fps || selectedJob?.fps || 24)}p
                       </span>
                     </div>
                     <div className="telemetry-cell">
                       <span className="telemetry-k">
-                        {t("Anchors / Shots")}
+                        {selectedOutput.stabilization_metrics &&
+                        selectedOutput.stabilization_mode &&
+                        selectedOutput.stabilization_mode !== "off"
+                          ? t("Shake Reduced")
+                          : selectedOutput.upscale_metrics?.sharpness_gain_vs_bicubic
+                          ? t("SR Sharpness Gain")
+                          : t("Anchors / Shots")}
                       </span>
                       <span className="telemetry-v">
-                        {selectedOutput.keyframes_count ?? 1} KF /{" "}
-                        {selectedOutput.shots_count ?? 1}
+                        {selectedOutput.stabilization_metrics &&
+                        selectedOutput.stabilization_mode &&
+                        selectedOutput.stabilization_mode !== "off"
+                          ? `-${selectedOutput.stabilization_metrics.shake_reduction_pct.toFixed(0)}% · ${selectedOutput.stabilization_metrics.auto_zoom_factor.toFixed(2)}×`
+                          : selectedOutput.upscale_metrics?.sharpness_gain_vs_bicubic
+                          ? `${selectedOutput.upscale_metrics.sharpness_gain_vs_bicubic.toFixed(1)}×`
+                          : `${selectedOutput.keyframes_count ?? 1} KF / ${selectedOutput.shots_count ?? 1}`}
                       </span>
                     </div>
                   </div>
@@ -2119,6 +2417,59 @@ export const App: React.FC = () => {
                   </div>
                 )
               )}
+
+              {/* Fast Selected-Area / Time-Slice Preview Button */}
+              <div className="preview-dock-row">
+                <button
+                  className={`btn-preview ${activeRoi ? "has-roi" : ""}`}
+                  disabled={
+                    !selectedJob ||
+                    Boolean(rescanningJobId) ||
+                    refiningZones ||
+                    selectedJob.status === "running" ||
+                    selectedJob.status === "queued"
+                  }
+                  title={t(
+                    "Generate a fast 1.5s preview of the selected area (or playhead slice) with all active settings"
+                  )}
+                  onClick={handleGeneratePreview}
+                >
+                  <Eye size={12} />
+                  <span>
+                    {activeRoi
+                      ? t("Preview Area (1.5s)")
+                      : t("Quick Preview (1.5s)")}
+                  </span>
+                  {estimatedPreviewSec !== null && (
+                    <span
+                      className="mono"
+                      style={{ fontSize: 10.5, color: "var(--text-mid)" }}
+                    >
+                      {formatShortDuration(estimatedPreviewSec)}
+                    </span>
+                  )}
+                </button>
+                <button
+                  className={`tool-btn ${activeRoi ? "active" : ""}`}
+                  style={{ height: 30, padding: "0 8px" }}
+                  disabled={!selectedJob}
+                  title={t(
+                    "Toggle draggable preview area box on the video frame"
+                  )}
+                  onClick={() => {
+                    if (activeRoi) {
+                      setActiveRoi(null);
+                    } else {
+                      setActiveRoi({ x: 0.28, y: 0.28, w: 0.44, h: 0.44 });
+                      if (viewMode === "diagnostic" || viewMode === "side") {
+                        setViewMode(selectedOutput ? "split" : "after");
+                      }
+                    }
+                  }}
+                >
+                  <Crop size={12} />
+                </button>
+              </div>
 
               <button
                 className="btn-develop"

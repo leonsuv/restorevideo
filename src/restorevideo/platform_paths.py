@@ -169,8 +169,12 @@ class SystemInfo:
     llama_cli_path: str
     ffmpeg_ready: bool
     ffmpeg_path: str
-    models_dir: str
-    outputs_dir: str
+    realesrgan_ready: bool = False
+    realesrgan_path: str = ""
+    rife_ready: bool = False
+    rife_path: str = ""
+    models_dir: str = ""
+    outputs_dir: str = ""
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -234,7 +238,12 @@ def detect_gpu_devices(sd_cli_path: Path | None) -> tuple[str, str]:
     return "CPU", detect_cpu_brand()
 
 
-def collect_system_info(sd_cli_path: Path | None, llama_cli_path: Path | None) -> SystemInfo:
+def collect_system_info(
+    sd_cli_path: Path | None,
+    llama_cli_path: Path | None,
+    realesrgan_path: Path | None = None,
+    rife_path: Path | None = None,
+) -> SystemInfo:
     models_dir = get_models_dir()
     usage = shutil.disk_usage(models_dir)
     vm = psutil.virtual_memory()
@@ -257,6 +266,10 @@ def collect_system_info(sd_cli_path: Path | None, llama_cli_path: Path | None) -
         llama_cli_path=str(llama_cli_path) if llama_cli_path else "",
         ffmpeg_ready=bool(ffmpeg_path and ffmpeg_path.is_file()),
         ffmpeg_path=str(ffmpeg_path) if ffmpeg_path else "",
+        realesrgan_ready=bool(realesrgan_path and realesrgan_path.is_file()),
+        realesrgan_path=str(realesrgan_path) if realesrgan_path else "",
+        rife_ready=bool(rife_path and rife_path.is_file()),
+        rife_path=str(rife_path) if rife_path else "",
         models_dir=str(models_dir),
         outputs_dir=str(get_default_outputs_dir()),
     )

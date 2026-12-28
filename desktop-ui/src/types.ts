@@ -1,3 +1,13 @@
+export type UpscaleMode = "2x" | "4x" | "1440p" | "2160p" | null;
+export type StabilizationMode = "off" | "low" | "medium" | "high";
+
+export interface SpatialRoi {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface StageTimingProfile {
   profile_id: string;
   source: "calibrated" | "hardware_tier" | string;
@@ -10,6 +20,7 @@ export interface StageTimingProfile {
   stage4_prop_per_frame: number;
   stage4_critic: number;
   stage4b_upscale_per_frame: number;
+  stage4c_interp_per_frame?: number;
   encode_per_frame: number;
   overhead: number;
 }
@@ -29,6 +40,10 @@ export interface SystemInfo {
   llama_cli_path: string;
   ffmpeg_ready: boolean;
   ffmpeg_path: string;
+  realesrgan_ready?: boolean;
+  realesrgan_path?: string;
+  rife_ready?: boolean;
+  rife_path?: string;
   models_dir: string;
   outputs_dir: string;
   timing_profile?: StageTimingProfile;
@@ -90,7 +105,11 @@ export interface ModelsResponse {
 export interface JobSettings {
   backend: "flux3" | "fibo2";
   quant: "q6" | "q4";
-  upscale: "2x" | null;
+  upscale: UpscaleMode;
+  stabilization: StabilizationMode;
+  target_fps: number | null;
+  roi?: SpatialRoi | null;
+  preview_mode?: boolean;
   keep_border: boolean;
   preserve_audio: boolean;
   use_pup: boolean;
@@ -152,6 +171,38 @@ export interface CriticVerdict {
   vlm_summary: string;
 }
 
+export interface UpscaleMetrics {
+  mode: string;
+  backend: string;
+  src_width: number;
+  src_height: number;
+  out_width: number;
+  out_height: number;
+  scale_factor: number;
+  wall_seconds: number;
+  sharpness_gain_vs_bicubic: number;
+}
+
+export interface StabilizationMetrics {
+  mode: string;
+  shake_before_px: number;
+  shake_after_px: number;
+  shake_reduction_pct: number;
+  auto_zoom_factor: number;
+  tracked_pairs: number;
+}
+
+export interface InterpolationMetrics {
+  enabled: boolean;
+  backend: string;
+  src_fps: number;
+  out_fps: number;
+  src_frames: number;
+  out_frames: number;
+  shots_processed: number;
+  wall_seconds: number;
+}
+
 export interface OutputVersion {
   output_id: string;
   version_num: number;
@@ -163,12 +214,22 @@ export interface OutputVersion {
   width?: number;
   height?: number;
   fps?: number;
+  src_fps?: number;
   frame_count?: number;
   duration_sec?: number;
   shots_count?: number;
   keyframes_count?: number;
   keyframe_indices?: number[];
   shot_boundaries?: number[];
+  upscale_mode?: UpscaleMode;
+  upscale_metrics?: UpscaleMetrics;
+  stabilization_mode?: StabilizationMode;
+  stabilization_metrics?: StabilizationMetrics;
+  target_fps?: number | null;
+  interpolation_metrics?: InterpolationMetrics;
+  is_preview?: boolean;
+  roi?: SpatialRoi | null;
+  roi_pixel_box?: number[] | null;
   aligned_input_url?: string | null;
   mastered_gray_url?: string | null;
   poster_1x_url?: string | null;
@@ -227,6 +288,7 @@ export interface RestorationJob {
     flicker_before?: number;
     flicker_after?: number;
     all_keyframe_indices?: number[];
+    stabilization?: StabilizationMetrics;
     border: {
       top: number;
       bottom: number;

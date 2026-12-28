@@ -1176,12 +1176,14 @@ textarea {
   display: flex;
   gap: 3px;
   opacity: 0;
+  pointer-events: none;
   transition: opacity 0.1s;
   z-index: 5;
 }
 
 .take-tile:hover .take-hover-tools {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .take-tool {
@@ -1333,6 +1335,121 @@ textarea {
 }
 .seg-track.cols-5 {
   grid-template-columns: repeat(5, 1fr);
+}
+.seg-track.cols-6 {
+  grid-template-columns: repeat(6, 1fr);
+}
+
+/* Interactive Selected-Area (Spatial ROI) Darkroom Overlay */
+.roi-box {
+  position: absolute;
+  border: 1px solid var(--signal-amber);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.54), inset 0 0 0 1px rgba(0, 0, 0, 0.55);
+  cursor: move;
+  z-index: 20;
+  user-select: none;
+}
+
+.roi-box-badge {
+  position: absolute;
+  top: -21px;
+  left: -1px;
+  height: 19px;
+  padding: 0 6px;
+  background: #141417;
+  border: 1px solid var(--signal-amber);
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--signal-amber);
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.roi-handle {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  background: var(--signal-amber);
+  border: 1px solid #09090a;
+  border-radius: 1px;
+  z-index: 22;
+}
+.roi-handle.nw { top: -5px; left: -5px; cursor: nwse-resize; }
+.roi-handle.ne { top: -5px; right: -5px; cursor: nesw-resize; }
+.roi-handle.sw { bottom: -5px; left: -5px; cursor: nesw-resize; }
+.roi-handle.se { bottom: -5px; right: -5px; cursor: nwse-resize; }
+.roi-handle.n  { top: -4px; left: 50%; transform: translateX(-50%); width: 16px; height: 6px; cursor: ns-resize; }
+.roi-handle.s  { bottom: -4px; left: 50%; transform: translateX(-50%); width: 16px; height: 6px; cursor: ns-resize; }
+.roi-handle.w  { left: -4px; top: 50%; transform: translateY(-50%); width: 6px; height: 16px; cursor: ew-resize; }
+.roi-handle.e  { right: -4px; top: 50%; transform: translateY(-50%); width: 6px; height: 16px; cursor: ew-resize; }
+
+.btn-preview {
+  height: 30px;
+  width: 100%;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-elevated);
+  color: var(--text-hi);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background 0.1s, border-color 0.1s;
+}
+
+.btn-preview:hover:not(:disabled) {
+  background: var(--bg-active);
+  border-color: rgba(244, 244, 246, 0.45);
+}
+
+.btn-preview.has-roi {
+  border-color: rgba(226, 163, 54, 0.55);
+  color: var(--text-hi);
+}
+
+.btn-preview:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.preview-dock-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 5px;
+  align-items: center;
+}
+
+.roi-hint-link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 10.5px;
+  color: var(--signal-amber);
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.roi-hint-link:hover {
+  color: #f4c063;
+}
+
+.take-slot-tag.tag-prev {
+  top: auto;
+  bottom: 4px;
+  left: 4px;
+  right: auto;
+  background: rgba(226, 163, 54, 0.92);
+  color: #09090a;
 }
 
 .engine-caption {
