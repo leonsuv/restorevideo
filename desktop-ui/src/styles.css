@@ -955,8 +955,10 @@ textarea {
   color: #09090a;
 }
 
-.transport-btn.primary:hover {
+.transport-btn.primary:hover:not(:disabled) {
   background: #ffffff;
+  color: #09090a;
+  border-color: #ffffff;
 }
 
 .transport-btn.active {
@@ -1450,6 +1452,38 @@ textarea {
   right: auto;
   background: rgba(226, 163, 54, 0.92);
   color: #09090a;
+}
+
+.job-error-strip {
+  padding: 9px 12px;
+  background: #1b1112;
+  border-bottom: 1px solid rgba(239, 68, 68, 0.35);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: #fca5a5;
+  line-height: 1.4;
+}
+
+.job-error-text {
+  word-break: break-word;
+  user-select: text;
+}
+
+.video-decode-err {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  padding: 7px 10px;
+  background: rgba(20, 12, 13, 0.92);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  border-radius: var(--r-xs);
+  color: #fca5a5;
+  font-size: 11px;
+  z-index: 25;
 }
 
 .engine-caption {

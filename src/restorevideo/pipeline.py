@@ -45,7 +45,19 @@ from restorevideo.stabilize import normalize_stabilization_mode
 from restorevideo.upscale import normalize_upscale_mode, upscale_video_frames_batch
 from restorevideo.video_io import encode_rgb_frames_to_mp4
 
-console = Console()
+console = Console(safe_box=True, legacy_windows=False)
+
+
+def _safe_log(message: str) -> None:
+    """Print rich status lines without ever crashing under pythonw.exe or Windows cp1252 consoles."""
+    try:
+        console.print(message)
+    except Exception:
+        try:
+            clean = message.encode("ascii", errors="replace").decode("ascii")
+            console.print(clean, markup=False)
+        except Exception:
+            pass
 
 ProgressCallback = Callable[[str, float, str], None]
 
@@ -163,7 +175,7 @@ def restore_single_video(
     work_dir.mkdir(parents=True, exist_ok=True)
 
     mode_desc = "Preview Area" if is_roi_preview else ("Preview" if preview_mode else "Full Video")
-    console.print(
+    _safe_log(
         f"\n[bold cyan]>>> Restoring Video ({mode_desc})[/bold cyan] [white]{input_path.name}[/white] "
         f"[dim](stab={stab_norm}, sr={upscale_norm or '1x'}, fps={target_fps_norm or 'orig'})[/dim]"
     )
@@ -198,7 +210,7 @@ def restore_single_video(
     src_fps = prep.metadata.fps
     hero_idx = prep.hero_frame_index
 
-    console.print(
+    _safe_log(
         f"  [bold]Stage 1 (Video Prep):[/bold] {n_frames} frames @ {src_fps:.2f}fps ({target_w}x{target_h}), "
         f"shots={len(prep.shots)}, anchors={len(prep.all_keyframe_indices)}, "
         f"stab={stab_norm} (-{prep.stabilization.get('shake_reduction_pct', 0):.0f}%), "
@@ -252,7 +264,7 @@ def restore_single_video(
                     auto_albedo_requested = True
     elif base_spec_for_diff is not None:
         spec = base_spec_for_diff
-        console.print(f"  [bold]Stage 2 (VLM):[/bold] loaded cached scene_spec.json ({len(spec.zones)} zones)")
+        _safe_log(f"  [bold]Stage 2 (VLM):[/bold] loaded cached scene_spec.json ({len(spec.zones)} zones)")
     else:
         vlm_img = prep.vlm_hero_ref_padded_path or prep.hero_ref_padded_path
         spec = analyze_scene_vlm(
@@ -261,7 +273,7 @@ def restore_single_video(
             residual_hint=prep.residual_hue_summary,
             cancel_event=cancel_event,
         )
-        console.print(
+        _safe_log(
             f"  [bold]Stage 2 (VLM):[/bold] {len(spec.zones)} zones + {len(spec.achromatic_zones)} neutral zones "
             f"({spec.raw_vlm_stats.get('wall_seconds', 0):.1f}s)"
         )
@@ -392,7 +404,7 @@ def restore_single_video(
             run_vlm_check=run_vlm_critic,
             cancel_event=cancel_event,
         )
-        console.print(
+        _safe_log(
             f"  [bold]Critic (Hero F{hero_idx} r{round_idx}):[/bold] "
             f"passed={'[green]YES[/green]' if verdict.passed else '[yellow]RETRY[/yellow]'} "
             f"score={verdict.quality_score:.2f} | SSIM={hero_metrics.ssim_luminance_ok:.5f} | "
@@ -586,7 +598,7 @@ def restore_single_video(
         temporal_stability_score=round(float(np.mean(shot_stabs)), 4),
     )
 
-    console.print(
+    _safe_log(
         f"  [bold]Stage 4 (Temporal Fusion):[/bold] SSIM(L*)={final_metrics.ssim_luminance_ok:.5f} "
         f"(min={final_metrics.ssim_min_frame_ok:.5f}), flicker={final_metrics.temporal_chroma_flicker:.4f}, "
         f"stability={final_metrics.temporal_stability_score:.1%} ({s4_prop_sec}s)"
@@ -625,7 +637,7 @@ def restore_single_video(
         )
         s4b_sr_sec = up_metrics.wall_seconds
         upscale_metrics_dict = up_metrics.to_dict()
-        console.print(
+        _safe_log(
             f"  [bold]Stage 4b (Neural SR {sr_label}):[/bold] {up_metrics.src_width}x{up_metrics.src_height} -> "
             f"{up_metrics.out_width}x{up_metrics.out_height} ({up_metrics.sharpness_gain_vs_bicubic:.1f}x sharper vs bicubic, {s4b_sr_sec:.1f}s)"
         )
@@ -661,7 +673,7 @@ def restore_single_video(
         )
         s4c_interp_sec = interp_m.wall_seconds
         interp_metrics_dict = interp_m.to_dict()
-        console.print(
+        _safe_log(
             f"  [bold]Stage 4c (Frame Gen {interp_m.backend}):[/bold] "
             f"{interp_m.src_frames}f @ {src_fps:.1f}fps -> {interp_m.out_frames}f @ {out_fps:.1f}fps ({s4c_interp_sec:.1f}s)"
         )
@@ -855,8 +867,8 @@ def restore_single_video(
     report_path = output_dir / f"{stem}{tag_part}_metrics.json"
     report_path.write_text(json.dumps(report.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
     _emit("completed", 100.0, "Video-Restaurierung abgeschlossen ✓")
-    console.print(
-        f"[bold green]✓ Saved[/bold green] {final_out_path.name} "
+    _safe_log(
+        f"[bold green][OK] Saved[/bold green] {final_out_path.name} "
         f"({out_w}x{out_h}, {out_frame_count}f @ {out_fps:.1f}fps) in {total_sec:.1f}s"
     )
     return report

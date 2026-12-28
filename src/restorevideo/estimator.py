@@ -245,9 +245,16 @@ class TimingCalibrator:
             return False
         try:
             raw = json.loads(self._storage_path.read_text(encoding="utf-8"))
+            schema_ver = int(raw.get("schema_version", 1))
             entry = raw.get("profiles", {}).get(self._hw_key)
             if not entry:
                 return False
+            # Upgrade stale v1 timing profiles cleanly (v1 used broken 0.62s sd-cli x2plus instead of 2.85s RealESRGAN-x4plus)
+            sr_per_f = (
+                float(entry.get("stage4b_upscale_per_frame", self._baseline.stage4b_upscale_per_frame))
+                if schema_ver >= 2
+                else self._baseline.stage4b_upscale_per_frame
+            )
             self._profile = StageTimingProfile(
                 profile_id=str(entry.get("profile_id", self._baseline.profile_id)),
                 source=str(entry.get("source", "calibrated")),
@@ -259,7 +266,7 @@ class TimingCalibrator:
                 stage3_fibo2=float(entry.get("stage3_fibo2", self._baseline.stage3_fibo2)),
                 stage4_prop_per_frame=float(entry.get("stage4_prop_per_frame", self._baseline.stage4_prop_per_frame)),
                 stage4_critic=float(entry.get("stage4_critic", self._baseline.stage4_critic)),
-                stage4b_upscale_per_frame=float(entry.get("stage4b_upscale_per_frame", self._baseline.stage4b_upscale_per_frame)),
+                stage4b_upscale_per_frame=sr_per_f,
                 stage4c_interp_per_frame=float(entry.get("stage4c_interp_per_frame", self._baseline.stage4c_interp_per_frame)),
                 encode_per_frame=float(entry.get("encode_per_frame", self._baseline.encode_per_frame)),
                 overhead=float(entry.get("overhead", self._baseline.overhead)),
@@ -271,12 +278,13 @@ class TimingCalibrator:
     def _save_locked(self) -> None:
         try:
             self._storage_path.parent.mkdir(parents=True, exist_ok=True)
-            existing: dict[str, Any] = {"profiles": {}}
+            existing: dict[str, Any] = {"schema_version": 2, "profiles": {}}
             if self._storage_path.is_file():
                 try:
                     existing = json.loads(self._storage_path.read_text(encoding="utf-8"))
                 except Exception:
-                    existing = {"profiles": {}}
+                    existing = {"schema_version": 2, "profiles": {}}
+            existing["schema_version"] = 2
             existing.setdefault("profiles", {})[self._hw_key] = self._profile.to_dict()
             tmp = self._storage_path.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(existing, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -353,6 +361,11 @@ class TimingCalibrator:
             sr_s = float(st.get("stage4b_upscale_seconds") or st.get("stage4b_upscale_2x_seconds") or 0.0)
             if sr_s > 0.3:
                 p.stage4b_upscale_per_frame = self._ema(p.stage4b_upscale_per_frame, sr_s / n_f, alpha, b.stage4b_upscale_per_frame, 3)
+                touched = True
+
+            interp_s = float(st.get("stage4c_interpolate_seconds") or 0.0)
+            if interp_s > 0.3 and not (sr_s > 0.3):
+                p.stage4c_interp_per_frame = self._ema(p.stage4c_interp_per_frame, interp_s / max(n_f * 2, 1), alpha, b.stage4c_interp_per_frame, 4)
                 touched = True
 
         if touched:

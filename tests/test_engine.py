@@ -391,3 +391,44 @@ def test_upscale_target_resolution_and_roi_pixel_box() -> None:
     assert abs(roi_scale - full_scale) < 0.05
     assert roi_w_4k % 2 == 0 and roi_h_4k % 2 == 0
 
+
+def test_safe_log_survives_windows_cp1252_and_devnull() -> None:
+    import io
+    import os
+    import subprocess
+    import sys
+    from rich.console import Console
+    import restorevideo.pipeline as pipe_mod
+
+    # 1. Force a strict cp1252 stream inside rich Console — _safe_log must NEVER raise UnicodeEncodeError!
+    raw_buf = io.BytesIO()
+    cp1252_stream = io.TextIOWrapper(raw_buf, encoding="cp1252", errors="strict")
+    orig_console = pipe_mod.console
+    try:
+        pipe_mod.console = Console(file=cp1252_stream, force_terminal=False)
+        pipe_mod._safe_log("[bold green]✓ Saved[/bold green] München_日本語_4×_60fps.mp4 → OK")
+    finally:
+        pipe_mod.console = orig_console
+
+    # 2. Spawn a clean-environment Python process WITHOUT PYTHONUTF8 / PYTHONIOENCODING (exact Windows Explorer .exe env!)
+    clean_env = {k: v for k, v in os.environ.items() if k.upper() not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import restorevideo.server as srv, restorevideo.pipeline as p; "
+                "p._safe_log('[bold green]✓ Saved[/bold green] clip_4×_60fps.mp4')"
+            ),
+        ],
+        env=clean_env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"Clean-env logging crashed: {proc.stderr}"
+

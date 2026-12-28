@@ -1,16 +1,16 @@
 # AGENTS.md — Cross-Platform Engineering Rules & macOS Handoff (`macOS Metal` + `Windows CUDA`)
 
-Welcome! **RestoreVideo Studio (`v0.2.0`)** is a dual-platform (**macOS Apple Silicon Metal** + **Windows 11 NVIDIA CUDA**) local historical video restoration, stabilization, 4K neural super-resolution, RIFE frame generation & temporal OKLab L*-locked colorization workstation — built 1:1 alongside **RestorePhoto Studio**.
+Welcome! **RestoreVideo Studio (`v0.2.1`)** is a dual-platform (**macOS Apple Silicon Metal** + **Windows 11 NVIDIA CUDA**) local historical video restoration, stabilization, 4K neural super-resolution, RIFE frame generation & temporal OKLab L*-locked colorization workstation — built 1:1 alongside **RestorePhoto Studio**.
 
 **READ THIS ENTIRE FILE BEFORE EDITING CODE, RUNNING GIT COMMANDS, OR TOUCHING GITHUB RELEASES.**
 
 ---
 
-## 1. Mission Brief for macOS Packaging: Add `RestoreVideo-macOS-arm64.dmg` to Release `v0.2.0`
+## 1. Mission Brief for macOS Packaging: Add `RestoreVideo-macOS-arm64.dmg` to Release `v0.2.1`
 
-`v0.2.0` ships with the Windows x64 WebView2 build (`RestoreVideo-Windows-x64.zip`), pre-compiled 25-language Pro Darkroom UI (`desktop-ui/dist/`), real GPU batch 4×/1440p/4K Super-Resolution (`RealESRGAN-x4plus`), shot-aware `24–120 fps` Frame Generation (`RIFE v4.6` + DIS Optical-Flow fallback), shot-aware Video Stabilization (`Off`/`Low`/`Med`/`High`), interactive Selected-Area (ROI) Fast Preview, and live RTX 3060 Ti CUDA verification screenshots.
+`v0.2.1` ships with the Windows x64 WebView2 build (`RestoreVideo-Windows-x64.zip`, hardened with `PYTHONUTF8=1`, `engine.log`, and full process-tree cleanup), pre-compiled 25-language Pro Darkroom UI (`desktop-ui/dist/`), real GPU batch 4×/1440p/4K Super-Resolution (`RealESRGAN-x4plus`), shot-aware `24–120 fps` Frame Generation (`RIFE v4.6` + DIS Optical-Flow fallback), shot-aware Video Stabilization (`Off`/`Low`/`Med`/`High`), interactive Selected-Area (ROI) Fast Preview, and live RTX 3060 Ti CUDA verification screenshots.
 
-To attach the Apple Silicon `.dmg` (`RestoreVideo-macOS-arm64.dmg`) onto Release `v0.2.0`:
+To attach the Apple Silicon `.dmg` (`RestoreVideo-macOS-arm64.dmg`) onto Release `v0.2.1`:
 1. **Sync & Run Unit Tests First:**
    ```bash
    git pull --ff-only origin main
@@ -24,8 +24,8 @@ To attach the Apple Silicon `.dmg` (`RestoreVideo-macOS-arm64.dmg`) onto Release
    ```
 3. **Upload without Deleting Existing Windows Assets:**
    ```bash
-   gh release upload v0.2.0 dist/RestoreVideo-macOS-arm64.dmg --clobber
-   gh release view v0.2.0 --json assets
+   gh release upload v0.2.1 dist/RestoreVideo-macOS-arm64.dmg --clobber
+   gh release view v0.2.1 --json assets
    ```
 
 ---

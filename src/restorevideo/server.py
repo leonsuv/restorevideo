@@ -9,9 +9,12 @@ import json
 import mimetypes
 import os
 import queue
+import re
 import shutil
+import sys
 import threading
 import time
+import traceback
 import uuid
 import webbrowser
 from dataclasses import asdict, dataclass, field
@@ -66,6 +69,24 @@ from restorevideo.video_io import (
     extract_poster_frame,
     probe_video_metadata,
 )
+
+def _ensure_utf8_stdio() -> None:
+    """Guarantee UTF-8 stdio (or safe devnull under pythonw.exe) so logging never throws UnicodeEncodeError."""
+    for attr in ("stdout", "stderr"):
+        stream = getattr(sys, attr, None)
+        if stream is None:
+            try:
+                setattr(sys, attr, open(os.devnull, "w", encoding="utf-8", errors="replace"))
+            except Exception:
+                pass
+        elif hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+_ensure_utf8_stdio()
 
 # ---------------------------------------------------------------------------
 # Safe Media Token Registry (zero path-traversal exposure)
@@ -437,11 +458,20 @@ class StudioEngine:
                         "next_version_num": job.next_version_num,
                     }
                 )
+            payload_txt = json.dumps({"version": 1, "collections": records}, indent=2, ensure_ascii=False)
             tmp = self.collections_file.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps({"version": 1, "collections": records}, indent=2, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(self.collections_file)
-        except Exception:
-            pass
+            tmp.write_text(payload_txt, encoding="utf-8")
+            # Retry atomic replace briefly on Windows in case Explorer/Defender peeks at collections.json
+            for attempt in range(5):
+                try:
+                    tmp.replace(self.collections_file)
+                    break
+                except OSError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.05)
+        except Exception as exc:
+            print(f"[RestoreVideo] Failed to persist collections.json: {exc}", file=sys.stderr, flush=True)
 
     def _load_or_hydrate_collections(self) -> None:
         tracked_output_paths: set[str] = set()
@@ -492,10 +522,10 @@ class StudioEngine:
                         poster_url=register_media(poster_p),
                         poster_path=str(poster_p) if poster_p else None,
                         mastered_gray_url=latest_out.get("mastered_gray_url"),
-                        raw_width=int(rec.get("raw_width") or 0),
-                        raw_height=int(rec.get("raw_height") or 0),
-                        width=int(latest_out.get("width") or rec.get("width") or 0),
-                        height=int(latest_out.get("height") or rec.get("height") or 0),
+                        raw_width=int(rec.get("raw_width") or rec.get("width") or 0),
+                        raw_height=int(rec.get("raw_height") or rec.get("height") or 0),
+                        width=int(rec.get("raw_width") or rec.get("width") or 0),
+                        height=int(rec.get("raw_height") or rec.get("height") or 0),
                         fps=float(rec.get("fps") or 24.0),
                         frame_count=int(rec.get("frame_count") or 0),
                         duration_sec=float(rec.get("duration_sec") or 0.0),
@@ -586,11 +616,29 @@ class StudioEngine:
                         existing_job.next_version_num += 1
                         backend_v = str(v.get("backend", "flux3"))
                         seed_v = int(v.get("seed_used", 42))
-                        has_2x = bool(v.get("output_2x_path") and Path(v["output_2x_path"]).is_file())
+                        up_mode_v = v.get("upscale_mode")
+                        if up_mode_v is None and v.get("output_2x_path") and Path(v["output_2x_path"]).is_file():
+                            up_mode_v = "2x"
+                        stab_mode_v = str(v.get("stabilization_mode") or (prep_d.get("stabilization") or {}).get("mode") or "off")
+                        target_fps_v = v.get("target_fps")
+                        is_preview_v = bool(v.get("is_preview", False) or v.get("roi"))
+                        roi_v = v.get("roi")
+                        out_w_v = int(v.get("width") or 0)
+                        out_h_v = int(v.get("height") or 0)
+                        if out_w_v <= 0 or out_h_v <= 0:
+                            try:
+                                pm = probe_video_metadata(Path(out1_str))
+                                out_w_v, out_h_v = pm.width, pm.height
+                            except Exception:
+                                out_w_v, out_h_v = existing_job.width, existing_job.height
                         snap_settings = {
                             **JobSettingsModel().model_dump(),
                             "backend": backend_v,
-                            "upscale": "2x" if has_2x else None,
+                            "upscale": up_mode_v,
+                            "stabilization": stab_mode_v,
+                            "target_fps": target_fps_v,
+                            "roi": roi_v,
+                            "preview_mode": is_preview_v,
                             "use_pup": backend_v == "flux3",
                             "seed": seed_v,
                             "chroma_gain": 1.10 if backend_v == "flux3" else 1.0,
@@ -601,12 +649,21 @@ class StudioEngine:
                                 "output_id": oid,
                                 "version_num": ver_num,
                                 "created_at": metrics_file.stat().st_mtime,
-                                "label": _build_output_label(ver_num, backend_v, "q6", False),
+                                "label": _build_output_label(
+                                    ver_num,
+                                    backend_v,
+                                    "q6",
+                                    False,
+                                    upscale=up_mode_v,
+                                    target_fps=target_fps_v,
+                                    stabilization=stab_mode_v,
+                                    is_preview=is_preview_v,
+                                ),
                                 "is_custom_zones": False,
                                 "wall_seconds": float(data.get("total_wall_seconds") or 0.0),
                                 "settings": snap_settings,
-                                "width": existing_job.width,
-                                "height": existing_job.height,
+                                "width": out_w_v,
+                                "height": out_h_v,
                                 "scene_spec": data.get("scene_spec"),
                                 **v,
                             },
@@ -920,15 +977,27 @@ class StudioEngine:
                 raise HTTPException(status_code=404, detail="Output-Version nicht gefunden.")
 
             job.outputs = [o for o in job.outputs if o.get("output_id") != output_id]
+            out_dir_resolved = Path(job.output_dir).resolve()
             for p_key in ("output_1x_path", "output_2x_path", "diagnostic_path", "poster_1x_path"):
                 p_str = target.get(p_key)
                 if p_str:
-                    p_obj = Path(p_str)
-                    if p_obj.is_file() and f"_v{target.get('version_num')}_" in p_obj.name:
+                    p_obj = Path(p_str).resolve()
+                    is_managed_take_file = (
+                        p_obj.parent == out_dir_resolved and bool(re.search(r"_v\d+_", p_obj.name))
+                    )
+                    if p_obj.is_file() and is_managed_take_file:
                         try:
                             p_obj.unlink()
                         except OSError:
                             pass
+                    # Also remove companion *_metrics.json so deleted takes never re-hydrate or leave clutter
+                    if p_key == "poster_1x_path" and p_obj.name.endswith("_poster.jpg"):
+                        m_json = p_obj.with_name(p_obj.name[: -len("_poster.jpg")] + "_metrics.json")
+                        if m_json.is_file() and m_json.parent == out_dir_resolved and bool(re.search(r"_v\d+_", m_json.name)):
+                            try:
+                                m_json.unlink()
+                            except OSError:
+                                pass
 
             if job.outputs:
                 job.latest_output_id = job.outputs[-1]["output_id"]
@@ -946,6 +1015,17 @@ class StudioEngine:
 
             self._save_collections_locked()
 
+        self._broadcast("jobs", self.list_jobs())
+        return job.to_dict()
+
+    def clear_job_error(self, job_id: str) -> dict[str, Any]:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job:
+                raise HTTPException(status_code=404, detail="Auftrag nicht gefunden.")
+            job.error = ""
+            if job.outputs and job.status == "completed":
+                job.message = f"{len(job.outputs)} Version(en) verfügbar ✓"
         self._broadcast("jobs", self.list_jobs())
         return job.to_dict()
 
@@ -1233,9 +1313,6 @@ class StudioEngine:
                 job.raw_input_url = job.raw_input_url or register_media(in_path_obj)
                 job.input_url = latest_o.get("aligned_input_url") or job.raw_input_url
                 job.mastered_gray_url = latest_o.get("mastered_gray_url")
-                if not latest_o.get("is_preview"):
-                    job.width = out_meta.width or job.width
-                    job.height = out_meta.height or job.height
                 job.prep = prep_d
                 if not is_custom_recolor or job.scene_spec is None:
                     job.scene_spec = rep.scene_spec
@@ -1264,6 +1341,8 @@ class StudioEngine:
                     job.message = "Abgebrochen"
                 job.finished_at = time.time()
         except Exception as exc:
+            print(f"[RestoreVideo] Job {job.id} ({job.filename}) FAILED: {exc}", file=sys.stderr, flush=True)
+            traceback.print_exc(file=sys.stderr)
             with self._lock:
                 job.active_run_settings = None
                 job.eta_seconds = None
@@ -1285,7 +1364,7 @@ class StudioEngine:
 # FastAPI Application Factory
 # ---------------------------------------------------------------------------
 def create_app() -> FastAPI:
-    api = FastAPI(title="RestoreVideo Studio Engine", version="0.2.0")
+    api = FastAPI(title="RestoreVideo Studio Engine", version="0.2.1")
     api.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -1298,7 +1377,7 @@ def create_app() -> FastAPI:
 
     @api.get("/api/health")
     def health() -> dict[str, object]:
-        return {"ok": True, "version": "0.2.0"}
+        return {"ok": True, "version": "0.2.1"}
 
     @api.get("/api/system")
     def system_status() -> dict[str, object]:
@@ -1438,6 +1517,11 @@ def create_app() -> FastAPI:
     @api.post("/api/jobs/{job_id}/cancel")
     def cancel_job(job_id: str) -> dict[str, object]:
         updated = studio.cancel_job(job_id)
+        return {"job": updated, "jobs": studio.list_jobs()}
+
+    @api.post("/api/jobs/{job_id}/clear-error")
+    def clear_job_error(job_id: str) -> dict[str, object]:
+        updated = studio.clear_job_error(job_id)
         return {"job": updated, "jobs": studio.list_jobs()}
 
     @api.delete("/api/jobs/{job_id}/outputs/{output_id}")

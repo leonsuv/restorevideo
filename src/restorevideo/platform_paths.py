@@ -217,6 +217,8 @@ def detect_gpu_devices(sd_cli_path: Path | None) -> tuple[str, str]:
                 [str(sd_cli_path), "--list-devices"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=8,
                 check=False,
                 creationflags=creationflags,

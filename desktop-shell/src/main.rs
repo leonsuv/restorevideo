@@ -242,8 +242,38 @@ fn ensure_macos_app_venv(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn open_engine_log() -> Option<(Stdio, Stdio)> {
+    #[cfg(target_os = "windows")]
+    let base = env::var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| env::temp_dir())
+        .join("RestoreVideo");
+    #[cfg(target_os = "macos")]
+    let base = env::var("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| env::temp_dir())
+        .join("Library/Application Support/RestoreVideo");
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let base = env::var("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| env::temp_dir())
+        .join("RestoreVideo");
+
+    let _ = std::fs::create_dir_all(&base);
+    let log_path = base.join("engine.log");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&log_path)
+        .ok()?;
+    let err_file = file.try_clone().ok()?;
+    Some((Stdio::from(file), Stdio::from(err_file)))
+}
+
 fn spawn_python_backend(root: &Path, port: u16) -> Result<Child, String> {
     let python = resolve_python_executable(root);
+    let (out_stdio, err_stdio) = open_engine_log().unwrap_or((Stdio::null(), Stdio::null()));
     let mut cmd = Command::new(&python);
     cmd.current_dir(root)
         .args([
@@ -256,9 +286,11 @@ fn spawn_python_backend(root: &Path, port: u16) -> Result<Child, String> {
         ])
         .env("PATH", augmented_path_env())
         .env("PYTHONUNBUFFERED", "1")
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8:replace")
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stdout(out_stdio)
+        .stderr(err_stdio);
 
     let src_dir = root.join("src");
     if src_dir.is_dir() && env::var_os("PYTHONPATH").is_none() {
@@ -337,6 +369,19 @@ fn build_native_menu() -> Menu {
 fn stop_backend(child_slot: &Arc<Mutex<Option<Child>>>) {
     if let Ok(mut guard) = child_slot.lock() {
         if let Some(mut child) = guard.take() {
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x08000000;
+                let pid = child.id().to_string();
+                let _ = Command::new("taskkill")
+                    .args(["/F", "/T", "/PID", &pid])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
             let _ = child.kill();
             let _ = child.wait();
         }

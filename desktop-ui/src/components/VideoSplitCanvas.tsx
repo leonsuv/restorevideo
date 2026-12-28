@@ -108,6 +108,7 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
   const [looping, setLooping] = useState(true);
   const [muted, setMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState<0.5 | 1>(1);
+  const [videoDecodeError, setVideoDecodeError] = useState<string>("");
 
   const panStart = useRef<{ x: number; y: number; ox: number; oy: number }>({
     x: 0,
@@ -286,9 +287,16 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
   }, [job?.id, zoom]);
 
   useEffect(() => {
+    if (primaryVideoRef.current && !primaryVideoRef.current.paused) {
+      primaryVideoRef.current.pause();
+    }
+    if (compareVideoRef.current && !compareVideoRef.current.paused) {
+      compareVideoRef.current.pause();
+    }
     setIsPlaying(false);
     setCurrentTime(0);
-    setDuration(job?.duration_sec || 0);
+    setVideoDecodeError("");
+    setDuration(selectedOutput?.duration_sec || job?.duration_sec || 0);
   }, [job?.id, selectedOutput?.output_id]);
 
   // Pointer drag handlers for split divider, timeline scrub, and canvas pan
@@ -673,6 +681,9 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
             >
               {t("Apply")}
             </button>
+            {videoDecodeError && (
+              <div className="video-decode-err no-pan">{videoDecodeError}</div>
+            )}
           </div>
         )}
       </div>
@@ -710,6 +721,7 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
               >
                 <span className="take-slot-tag tag-a">A</span>
                 <video
+                  key={`side-a-${leftUrl}`}
                   ref={compareVideoRef}
                   src={leftUrl}
                   muted
@@ -727,6 +739,7 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
               >
                 <span className="take-slot-tag tag-b">B</span>
                 <video
+                  key={`side-b-${rightUrl}`}
                   ref={primaryVideoRef}
                   src={rightUrl}
                   muted={muted}
@@ -734,9 +747,15 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
                   loop={looping}
                   preload="auto"
                   onLoadedMetadata={(e) => {
+                    setVideoDecodeError("");
                     const d = e.currentTarget.duration;
                     if (Number.isFinite(d) && d > 0) setDuration(d);
                   }}
+                  onError={() =>
+                    setVideoDecodeError(
+                      "Video preview decoder error — file was saved and can be opened via Show in Explorer."
+                    )
+                  }
                   onTimeUpdate={(e) => {
                     if (!isPlaying) setCurrentTime(e.currentTarget.currentTime);
                   }}
@@ -778,6 +797,7 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
             }}
           >
             <video
+              key={`main-${activePrimaryUrl}`}
               ref={primaryVideoRef}
               className="frame-media"
               src={activePrimaryUrl}
@@ -786,12 +806,18 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
               loop={looping}
               preload="auto"
               onLoadedMetadata={(e) => {
+                setVideoDecodeError("");
                 const d = e.currentTarget.duration;
                 if (Number.isFinite(d) && d > 0) setDuration(d);
                 if (currentTime > 0 && currentTime < d) {
                   e.currentTarget.currentTime = currentTime;
                 }
               }}
+              onError={() =>
+                setVideoDecodeError(
+                  "Video preview decoder error — file was saved and can be opened via Show in Explorer."
+                )
+              }
               onTimeUpdate={(e) => {
                 if (!isPlaying) setCurrentTime(e.currentTarget.currentTime);
               }}
@@ -802,6 +828,7 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
               !holdingOriginalPeek && (
                 <>
                   <video
+                    key={`split-a-${leftUrl}`}
                     ref={compareVideoRef}
                     className="frame-media-overlay"
                     src={leftUrl}
@@ -885,6 +912,9 @@ export const VideoSplitCanvas: React.FC<VideoSplitCanvasProps> = ({
                   )
                 )}
               </div>
+            )}
+            {videoDecodeError && (
+              <div className="video-decode-err no-pan">{videoDecodeError}</div>
             )}
           </div>
         )}

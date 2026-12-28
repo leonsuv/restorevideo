@@ -137,6 +137,11 @@ export const api = {
       `/api/jobs/${jobId}/cancel`,
       { method: "POST" }
     ),
+  clearJobError: (jobId: string) =>
+    requestJson<{ job: RestorationJob; jobs: RestorationJob[] }>(
+      `/api/jobs/${jobId}/clear-error`,
+      { method: "POST" }
+    ),
   deleteOutputVersion: (jobId: string, outputId: string) =>
     requestJson<{ job: RestorationJob; jobs: RestorationJob[] }>(
       `/api/jobs/${jobId}/outputs/${outputId}`,

@@ -168,6 +168,8 @@ def run_llama_mtmd(
         f"{temp:.2f}",
         "--top-k",
         "1" if temp <= 0.01 else "20",
+        "--repeat-penalty",
+        "1.12",
         "--presence-penalty",
         "0.0",
         "--no-warmup",
@@ -224,16 +226,27 @@ def analyze_scene_vlm(
         )
         data = _extract_json_object(raw_out)
 
-    zones = [
-        ZoneColor(
-            zone=str(z.get("zone", "")),
-            location=str(z.get("location", "")),
-            material=str(z.get("material", "")),
-            color_description=str(z.get("color_description", "")),
+    zones: list[ZoneColor] = []
+    seen_zone_keys: set[tuple[str, str]] = set()
+    for z in data.get("zones", []):
+        z_name = str(z.get("zone", "")).strip()
+        if not z_name:
+            continue
+        z_loc = str(z.get("location", "")).strip()
+        dedup_k = (z_name.lower(), z_loc.lower())
+        if dedup_k in seen_zone_keys:
+            continue
+        seen_zone_keys.add(dedup_k)
+        zones.append(
+            ZoneColor(
+                zone=z_name,
+                location=z_loc,
+                material=str(z.get("material", "")),
+                color_description=str(z.get("color_description", "")),
+            )
         )
-        for z in data.get("zones", [])
-        if z.get("zone")
-    ]
+        if len(zones) >= 16:
+            break
     achromatic = [
         ZoneColor(
             zone=str(z.get("zone", "")),

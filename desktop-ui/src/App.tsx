@@ -342,6 +342,7 @@ export const App: React.FC = () => {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const prevLatestOutByJobRef = useRef<Record<string, string | null>>({});
+  const prevErrorByJobRef = useRef<Record<string, string>>({});
 
   const handleLocaleChange = useCallback((next: LocaleCode) => {
     setLocaleState(next);
@@ -384,6 +385,14 @@ export const App: React.FC = () => {
 
   const applyIncomingJobs = (incoming: RestorationJob[]) => {
     setJobs(incoming);
+    for (const j of incoming) {
+      const errStr = (j.error || "").trim();
+      const prevErr = prevErrorByJobRef.current[j.id] || "";
+      if (errStr && errStr !== prevErr) {
+        showToast(`${j.filename}: ${errStr.slice(0, 140)}`);
+      }
+      prevErrorByJobRef.current[j.id] = errStr;
+    }
     setSelectedOutputByJob((prev) => {
       let changed = false;
       const next = { ...prev };
@@ -442,6 +451,13 @@ export const App: React.FC = () => {
       .catch(() => {});
 
     const es = new EventSource(`${getApiBase()}/api/events`);
+    let hasConnectedOnce = false;
+    es.onopen = () => {
+      if (hasConnectedOnce) {
+        api.getJobs().then((res) => applyIncomingJobs(res.jobs)).catch(() => {});
+      }
+      hasConnectedOnce = true;
+    };
     es.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
@@ -469,7 +485,18 @@ export const App: React.FC = () => {
         // ignore keepalive
       }
     };
-    return () => es.close();
+    const syncOnWake = () => {
+      if (document.visibilityState === "visible") {
+        api.getJobs().then((res) => applyIncomingJobs(res.jobs)).catch(() => {});
+      }
+    };
+    window.addEventListener("focus", syncOnWake);
+    document.addEventListener("visibilitychange", syncOnWake);
+    return () => {
+      es.close();
+      window.removeEventListener("focus", syncOnWake);
+      document.removeEventListener("visibilitychange", syncOnWake);
+    };
   }, []);
 
   const selectedJob = useMemo(
@@ -959,7 +986,14 @@ export const App: React.FC = () => {
     const id = window.setInterval(() => {
       setNowSec(Date.now() / 1000);
     }, 1000);
-    return () => window.clearInterval(id);
+    // Safety-net sync every 3s during long renders so a transient SSE hiccup or sleep never hides a finished take
+    const syncId = window.setInterval(() => {
+      api.getJobs().then((res) => applyIncomingJobs(res.jobs)).catch(() => {});
+    }, 3000);
+    return () => {
+      window.clearInterval(id);
+      window.clearInterval(syncId);
+    };
   }, [anyJobBusy]);
 
   const estimatedRunSec = useMemo(
@@ -1267,7 +1301,8 @@ export const App: React.FC = () => {
                       </div>
                       <div className="catalog-sub">
                         <span>
-                          {j.width}×{j.height} · {Math.round(j.fps || 24)}p
+                          {j.raw_width || j.width}×{j.raw_height || j.height} ·{" "}
+                          {Math.round(j.fps || 24)}p
                         </span>
                         <span
                           className={`take-counter ${
@@ -1366,6 +1401,26 @@ export const App: React.FC = () => {
                 </span>
               )}
             </div>
+
+            {/* Visible Dismissible Error Strip (never silently swallowed when older takes exist!) */}
+            {selectedJob && selectedJob.error && (
+              <div className="job-error-strip">
+                <span className="job-error-text">{selectedJob.error}</span>
+                <button
+                  className="tool-btn"
+                  style={{ height: 20, padding: "0 5px", flexShrink: 0 }}
+                  title={t("Cancel")}
+                  onClick={() =>
+                    api
+                      .clearJobError(selectedJob.id)
+                      .then((r) => applyIncomingJobs(r.jobs))
+                      .catch(() => {})
+                  }
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            )}
 
             {/* Active Render Strip */}
             {selectedJob &&

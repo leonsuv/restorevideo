@@ -79,6 +79,8 @@ def probe_video_metadata(video_path: Path) -> VideoMetadata:
                 [str(ffmpeg), "-hide_banner", "-i", str(video_path)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=12,
                 check=False,
                 creationflags=_creationflags(),
@@ -293,6 +295,10 @@ def encode_rgb_frames_to_mp4(
             cmd.extend(["-t", f"{audio_duration_sec:.3f}"])
         cmd.extend(["-i", str(audio_source_path)])
 
+    # For ultra-high-res (>2048px, e.g. 4K/4x 60-120fps), cap peak bitrate smoothly so WebView2/hardware decoders never choke
+    is_uhd_plus = max(even_w, even_h) > 2048
+    eff_crf = max(crf, 18) if is_uhd_plus else crf
+
     cmd.extend(
         [
             "-map",
@@ -302,7 +308,7 @@ def encode_rgb_frames_to_mp4(
             "-preset",
             preset,
             "-crf",
-            str(crf),
+            str(eff_crf),
             "-pix_fmt",
             "yuv420p",
             "-colorspace",
@@ -315,6 +321,8 @@ def encode_rgb_frames_to_mp4(
             "+faststart",
         ]
     )
+    if is_uhd_plus:
+        cmd.extend(["-maxrate", "45M", "-bufsize", "90M"])
 
     if include_audio:
         cmd.extend(["-map", "1:a:0?", "-c:a", "aac", "-b:a", "192k", "-shortest"])

@@ -1,5 +1,7 @@
 @echo off
 setlocal
+set PYTHONUTF8=1
+set PYTHONIOENCODING=utf-8:replace
 cd /d "%~dp0"
 
 :: Run first-time Windows CUDA setup automatically if venv or CUDA binaries are missing
