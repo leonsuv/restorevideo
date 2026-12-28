@@ -1,0 +1,36 @@
+name: Bug Report
+description: Report a bug on macOS (Metal) or Windows 11 (NVIDIA CUDA)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform & GPU Backend
+      options:
+        - macOS (Apple Silicon · Metal)
+        - Windows 11 (NVIDIA · CUDA 12)
+        - Other (Linux / Vulkan / CPU)
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Chip / GPU & Memory
+      placeholder: "e.g. MacBook Air M4 16 GB or RTX 3060 Ti 8 GB"
+    validations:
+      required: true
+  - type: input
+    id: video_specs
+    attributes:
+      label: Video Resolution, FPS & Duration
+      placeholder: "e.g. 1280x720 @ 24fps, 12s MP4"
+    validations:
+      required: false
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear steps to reproduce, expected behavior, and any error logs or screenshots.
+    validations:
+      required: true

@@ -1,0 +1,17 @@
+name: Feature Request
+description: Suggest an improvement to the temporal video engine, darkroom UI, or localization
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Summary
+      description: What video restoration workflow, temporal filter, codec, or UI capability would you like to add?
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context
+      description: Example archival clips, color math references, or UI mockups (optional).

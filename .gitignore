@@ -1,0 +1,25 @@
+# Environments & Python artifacts
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+/dist/
+/build/
+
+# OS & build cache metadata
+.DS_Store
+*.tsbuildinfo
+
+# Local ML models, compiled binaries, scratch & outputs
+/models/
+/bin/
+/.build_tmp/
+/.cache/
+/artifacts/
+/outputs/
+/benchmarks/
+desktop-ui/node_modules/
+!desktop-ui/dist/
+desktop-shell/target/
+desktop-shell/icons/icon_1024.png
