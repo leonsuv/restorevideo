@@ -6,6 +6,7 @@
 </p>
 
 <p align="center">
+  <a href="https://restorevideo.azendix.de"><img src="https://img.shields.io/badge/Website-restorevideo.azendix.de-d97706" alt="RestoreVideo Studio Website"></a>
   <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/leonsuv/restorevideo?label=Download&color=007AFF" alt="Download RestoreVideo Studio"></a>
   <img src="https://img.shields.io/badge/Platforms-Windows%2011%20CUDA%20%7C%20macOS%20Metal-lightgrey" alt="Windows 11 CUDA | macOS Metal">
   <img src="https://img.shields.io/badge/Languages-25-purple" alt="25 Languages">
@@ -14,6 +15,7 @@
 </p>
 
 <p align="center">
+  <a href="https://restorevideo.azendix.de">Website</a> ·
   <a href="#before--after-showcase">Showcase</a> ·
   <a href="#highlights">Highlights</a> ·
   <a href="#benchmarks-nvidia-rtx-3060-ti-8-gb-cuda-12">Benchmarks</a> ·
@@ -28,7 +30,7 @@
 
 > **Guaranteed Frame-by-Frame Structural &amp; Facial Identity (`SSIM(L_ok) >= 0.995`, typically `0.9994 – 0.9997` on every frame) &amp; `99.2% – 99.7%` Temporal Stability:** Zero face-hallucination GANs (`GFPGAN`/`CodeFormer`) and zero raw blurred VAE video outputs. Every frame retains 100% of its gently deflickered, dust-cleaned, and gamut-mastered original film grain and fine detail via an analytical **Ottosson OKLab Luminance Lock** combined with **Bidirectional DIS Optical-Flow Chrominance Propagation**, forward-backward occlusion confidence gating, and per-frame **Edge-Halo Guided Chroma Snapping**.
 
-Built 1:1 alongside **[RestorePhoto Studio](https://github.com/leonsuv/restorephoto)** — and automatically **shares all ~20 GB of downloaded GGUF/VAE weights with RestorePhoto** with zero disk duplication.
+Built 1:1 alongside **[RestorePhoto Studio](https://restorephoto.azendix.de)** ([GitHub](https://github.com/leonsuv/restorephoto)) — and automatically **shares all ~20 GB of downloaded GGUF/VAE weights with RestorePhoto** with zero disk duplication.
 
 For deep-dive temporal color math, occlusion-gated bidirectional optical-flow propagation, and 8 GB VRAM CUDA tuning notes, see **[docs/ENGINEERING_AND_WINDOWS_NOTES.md](docs/ENGINEERING_AND_WINDOWS_NOTES.md)**.
 
@@ -107,6 +109,19 @@ Measured live end-to-end on real public-domain 24 fps archival motion pictures (
   - Stage 3 (Anchor Keyframe Synthesis): **~18 s/keyframe** (`FLUX.3 Q6`) or **~11.6 s/keyframe** (`Fibo 2.0 Turbo`)
   - Stage 4 (Bidirectional DIS Optical Flow + Occlusion Gating + Per-Frame Guided OKLab Fusion): **~9.3 – 21.8 s** (~`0.13 – 0.30 s/frame` CPU)
   - Stage 5 (H.264 `crf=16` MP4 Encode + Sync Streams + `300%` Video Diagnostic Sheet): **~0.7 – 1.9 s**
+
+---
+
+## How RestoreVideo Compares
+
+| Capability | **RestoreVideo Studio** | Cloud AI Colorizers &amp; Upscalers | Frame-by-Frame DeOldify / DDColor |
+| :--- | :---: | :---: | :---: |
+| **100% Offline &amp; Local (Zero Uploads)** | Yes (CUDA 12 / Apple Metal) | No (cloud upload required) | Local, no GUI workstation |
+| **Price &amp; License** | **Free · Open Source (MIT)** | Paid subscription / per-minute | Open source |
+| **Zero Face Hallucination (`SSIM >= 0.995`)** | Yes (OKLab L\* Luminance Lock) | No (generative re-synthesis) | Partial |
+| **Temporal Anti-Flicker Colorization** | Yes (`99.2–99.7%` via DIS Flow) | Varies | No (severe frame flicker) |
+| **4K GPU Upscaling + 60/120 fps RIFE + Stabilization** | Yes (RealESRGAN + RIFE v4.6 + LK/RANSAC) | Paid tier | No |
+| **Interactive ROI 1.5s Preview &amp; Zone Colorist** | Yes (`Qwen3-VL-4B` + Darkroom UI) | No | No |
 
 ---
 

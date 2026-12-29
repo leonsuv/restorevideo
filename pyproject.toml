@@ -3,6 +3,19 @@ name = "restorevideo"
 version = "0.2.1"
 description = "Local historical video restoration & temporal OKLab L*-locked colorization suite for Windows NVIDIA CUDA & macOS Apple Silicon (stable-diffusion.cpp + llama.cpp + FFmpeg)"
 readme = "README.md"
+license = { text = "MIT" }
+keywords = [
+    "video-restoration",
+    "video-colorization",
+    "video-upscaling",
+    "frame-interpolation",
+    "video-stabilization",
+    "rife",
+    "realesrgan",
+    "optical-flow",
+    "offline-ai",
+    "film-restoration",
+]
 requires-python = ">=3.12,<3.15"
 dependencies = [
     "numpy>=2.0.0",
@@ -40,3 +53,9 @@ packages = ["src/restorevideo"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+
+[project.urls]
+Homepage = "https://restorevideo.azendix.de"
+Repository = "https://github.com/leonsuv/restorevideo"
+Issues = "https://github.com/leonsuv/restorevideo/issues"
+Releases = "https://github.com/leonsuv/restorevideo/releases"
